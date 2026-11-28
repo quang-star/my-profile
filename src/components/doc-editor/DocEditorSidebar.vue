@@ -7,11 +7,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   FileCode2,
   FileText,
   FileUp,
   Globe,
   GripVertical,
+  Group,
   Languages,
   LayoutGrid,
   ListTree,
@@ -23,17 +25,31 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Ungroup,
   Upload,
+  X,
 } from '@lucide/vue'
 import BlockSettingsPanel from './BlockSettingsPanel.vue'
 import { useI18n } from '@/composables/useI18n'
 import { DOC_BLOCK_PRESETS, type DocPresetCategory } from '@/editor/documentPresets'
 import {
+  analyzeMultiSelection,
+  clearMultiSelection,
+  convertSelectedToColumns,
   deleteBlockNode,
+  deleteSelectedBlocks,
   getDocumentOutline,
+  handleBlockSelectInteraction,
   inspectorRequestCount,
+  isBlockPosSelected,
+  mergeOrWrapSelectedBlocks,
   moveBlockNode,
+  multiSelectAnchorPos,
+  multiSelectedPositions,
   reorderTopLevelBlock,
+  setMultiSelectPreviewAction,
+  showMultiSelectToast,
+  unwrapSelectedBoxes,
   type OutlineBlockItem,
 } from '@/editor/editorState'
 import { pageApi } from '@/services/pageApi'
@@ -132,6 +148,81 @@ function focusOutlineBlock(pos: number) {
   props.editor.chain().focus().setTextSelection(safePos).scrollIntoView().run()
 }
 
+function onOutlineRowClick(item: OutlineBlockItem, event: MouseEvent) {
+  if (!props.editor) return
+  if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    handleBlockSelectInteraction(props.editor, item.pos, event)
+    return
+  }
+  focusOutlineBlock(item.pos)
+  if (multiSelectedPositions.value.length === 0) {
+    multiSelectAnchorPos.value = item.pos
+  }
+}
+
+function onOutlineCheckboxClick(item: OutlineBlockItem, event: MouseEvent) {
+  if (!props.editor) return
+  handleBlockSelectInteraction(props.editor, item.pos, event)
+}
+
+const outlineSelectionInfo = computed(() => {
+  void multiSelectedPositions.value
+  void outlineItems.value
+  return analyzeMultiSelection(props.editor)
+})
+
+function outlineMergeSelected() {
+  if (!props.editor) return
+  const info = outlineSelectionInfo.value
+  if (!info.canWrapOrMerge) return
+  const count = info.count
+  const isMerge = info.mergeMode === 'merge'
+  if (mergeOrWrapSelectedBlocks(props.editor, 'card')) {
+    refreshOutline()
+    showMultiSelectToast(
+      isVi.value
+        ? (isMerge ? `Đã gộp ${count} khối vào 1 khung` : `Đã đóng khung ${count} khối`)
+        : (isMerge ? `Merged ${count} blocks into 1 frame` : `Wrapped ${count} blocks in a frame`),
+    )
+  }
+}
+
+function outlineUnwrapSelected() {
+  if (!props.editor) return
+  const info = outlineSelectionInfo.value
+  if (!info.canUnwrap) return
+  const boxCount = info.boxCount
+  if (unwrapSelectedBoxes(props.editor)) {
+    refreshOutline()
+    showMultiSelectToast(isVi.value ? `Đã bỏ ${boxCount} khung` : `Removed ${boxCount} frame(s)`)
+  }
+}
+
+function outlineColumnsSelected() {
+  if (!props.editor) return
+  const info = outlineSelectionInfo.value
+  if (!info.canColumns) return
+  const count = info.count
+  if (convertSelectedToColumns(props.editor)) {
+    refreshOutline()
+    showMultiSelectToast(
+      isVi.value ? `Đã xếp ${count} khối thành ${count} cột` : `Arranged ${count} blocks into ${count} columns`,
+    )
+  }
+}
+
+function outlineDeleteSelected() {
+  if (!props.editor) return
+  const info = outlineSelectionInfo.value
+  if (info.count === 0) return
+  const count = info.count
+  if (deleteSelectedBlocks(props.editor)) {
+    refreshOutline()
+    showMultiSelectToast(isVi.value ? `Đã xóa ${count} khối` : `Deleted ${count} block(s)`)
+  }
+}
+
 function moveOutlineBlock(pos: number, dir: -1 | 1) {
   if (!props.editor) return
   moveBlockNode(props.editor, () => pos, dir)
@@ -147,23 +238,30 @@ function deleteOutlineBlock(pos: number) {
 const dragStartIndex = ref<number | null>(null)
 const dragOverIndex = ref<number | null>(null)
 
-function onOutlineDragStart(idx: number, event: DragEvent) {
-  dragStartIndex.value = idx
+function onOutlineDragStart(item: OutlineBlockItem, event: DragEvent) {
+  if (item.depth !== 0) return
+  dragStartIndex.value = item.index
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(idx))
+    event.dataTransfer.setData('text/plain', String(item.index))
   }
 }
 
-function onOutlineDragOver(idx: number) {
-  if (dragStartIndex.value !== null && dragStartIndex.value !== idx) {
-    dragOverIndex.value = idx
+function onOutlineDragOver(item: OutlineBlockItem) {
+  if (item.depth !== 0) return
+  if (dragStartIndex.value !== null && dragStartIndex.value !== item.index) {
+    dragOverIndex.value = item.index
   }
 }
 
-function onOutlineDrop(idx: number) {
-  if (props.editor && dragStartIndex.value !== null && dragStartIndex.value !== idx) {
-    reorderTopLevelBlock(props.editor, dragStartIndex.value, idx)
+function onOutlineDrop(item: OutlineBlockItem) {
+  if (item.depth !== 0) {
+    dragStartIndex.value = null
+    dragOverIndex.value = null
+    return
+  }
+  if (props.editor && dragStartIndex.value !== null && dragStartIndex.value !== item.index) {
+    reorderTopLevelBlock(props.editor, dragStartIndex.value, item.index)
     refreshOutline()
   }
   dragStartIndex.value = null
@@ -817,9 +915,81 @@ async function savePageMeta() {
         <!-- TAB 3: OUTLINE / LAYOUT -->
         <div v-else-if="activeTab === 'outline'" class="space-y-2.5">
           <div class="flex items-center justify-between text-[11px] text-zinc-500">
-            <span>{{ isVi ? 'Sắp xếp thứ tự các khối trên trang' : 'Reorder & jump to page blocks' }}</span>
+            <span>{{ isVi ? 'Sắp xếp & chọn nhiều khối' : 'Reorder & multi-select blocks' }}</span>
             <span class="font-mono font-bold text-zinc-700">{{ outlineItems.length }}</span>
           </div>
+          <p class="rounded-lg bg-zinc-50 px-2 py-1 text-[10px] text-zinc-500">
+            {{ isVi ? 'Shift+Click: chọn liên tiếp · Ctrl+Click: chọn thêm' : 'Shift+Click: range · Ctrl+Click: toggle' }}
+          </p>
+
+          <!-- Compact Bulk Action Bar in Outline -->
+          <div
+            v-if="outlineSelectionInfo.count > 0"
+            class="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2 text-[11px]"
+          >
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-emerald-800">
+                {{ isVi ? `Đã chọn ${outlineSelectionInfo.count} khối` : `${outlineSelectionInfo.count} selected` }}
+              </span>
+              <button
+                type="button"
+                class="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                :title="isVi ? 'Bỏ chọn (Esc)' : 'Clear selection'"
+                @click="clearMultiSelection(editor)"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+            <div class="flex flex-wrap gap-1">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-zinc-300 disabled:text-zinc-500"
+                :disabled="!outlineSelectionInfo.canWrapOrMerge"
+                :title="!outlineSelectionInfo.canWrapOrMerge ? (isVi ? outlineSelectionInfo.disabledMergeReasonVi : outlineSelectionInfo.disabledMergeReasonEn) : ''"
+                @mouseenter="setMultiSelectPreviewAction(editor, outlineSelectionInfo.canWrapOrMerge ? 'merge' : 'none')"
+                @mouseleave="setMultiSelectPreviewAction(editor, 'none')"
+                @click="outlineMergeSelected"
+              >
+                <Group class="size-3" />
+                <span>
+                  {{
+                    outlineSelectionInfo.mergeMode === 'merge'
+                      ? (isVi ? 'Merge khung' : 'Merge frame')
+                      : (isVi ? 'Đóng khung' : 'Wrap frame')
+                  }}
+                </span>
+              </button>
+              <button
+                v-if="outlineSelectionInfo.canUnwrap"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 font-semibold text-amber-800 hover:bg-amber-100"
+                @mouseenter="setMultiSelectPreviewAction(editor, 'unwrap')"
+                @mouseleave="setMultiSelectPreviewAction(editor, 'none')"
+                @click="outlineUnwrapSelected"
+              >
+                <Ungroup class="size-3" />
+                <span>{{ isVi ? 'Bỏ khung' : 'Unwrap' }}</span>
+              </button>
+              <button
+                v-if="outlineSelectionInfo.canColumns"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 font-semibold text-zinc-700 hover:bg-zinc-50"
+                @click="outlineColumnsSelected"
+              >
+                <Columns2 class="size-3 text-blue-600" />
+                <span>{{ isVi ? `${outlineSelectionInfo.count} cột` : `${outlineSelectionInfo.count} cols` }}</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-600 hover:bg-rose-50"
+                @click="outlineDeleteSelected"
+              >
+                <Trash2 class="size-3" />
+                <span>{{ isVi ? 'Xóa' : 'Del' }}</span>
+              </button>
+            </div>
+          </div>
+
           <div v-if="!outlineItems.length" class="rounded-xl border border-dashed border-zinc-200 p-4 text-center text-xs text-zinc-500">
             {{ isVi ? 'Trang chưa có khối nào.' : 'No blocks yet.' }}
           </div>
@@ -827,23 +997,48 @@ async function savePageMeta() {
             <div
               v-for="(item, idx) in outlineItems"
               :key="`${item.pos}-${idx}`"
-              draggable="true"
-              class="group flex cursor-grab items-center gap-1.5 rounded-xl border bg-white px-2 py-2 transition-colors active:cursor-grabbing"
+              :draggable="item.depth === 0"
+              class="group flex items-center gap-1.5 rounded-xl border bg-white px-2 py-1.5 transition-colors"
               :class="[
-                dragOverIndex === idx ? 'border-emerald-500 bg-emerald-50/60' : 'border-zinc-200 hover:border-emerald-400',
-                dragStartIndex === idx ? 'opacity-50' : '',
+                item.depth === 1 ? 'ml-4 border-l-2 border-l-blue-300' : 'cursor-grab active:cursor-grabbing',
+                isBlockPosSelected(item.pos)
+                  ? 'border-emerald-500 bg-emerald-50/70'
+                  : (item.depth === 0 && dragOverIndex === item.index ? 'border-emerald-500 bg-emerald-50/60' : 'border-zinc-200 hover:border-emerald-400'),
+                item.depth === 0 && dragStartIndex === item.index ? 'opacity-50' : '',
               ]"
-              @dragstart="onOutlineDragStart(idx, $event)"
-              @dragover.prevent="onOutlineDragOver(idx)"
-              @drop.prevent="onOutlineDrop(idx)"
+              @dragstart="onOutlineDragStart(item, $event)"
+              @dragover.prevent="onOutlineDragOver(item)"
+              @drop.prevent="onOutlineDrop(item)"
               @dragend="onOutlineDragEnd"
             >
-              <GripVertical class="size-3.5 shrink-0 text-zinc-300 group-hover:text-zinc-500" />
               <button
                 type="button"
-                class="flex min-w-0 flex-1 items-center gap-2 text-left"
-                @click="focusOutlineBlock(item.pos)"
+                class="flex size-4 shrink-0 items-center justify-center rounded border transition-colors"
+                :class="isBlockPosSelected(item.pos)
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-zinc-300 bg-white text-transparent hover:border-emerald-500'"
+                :title="isVi ? 'Chọn khối' : 'Select block'"
+                @mousedown.prevent
+                @click.stop="onOutlineCheckboxClick(item, $event)"
               >
+                <Check class="size-2.5 stroke-[3]" />
+              </button>
+              <GripVertical
+                v-if="item.depth === 0"
+                class="size-3.5 shrink-0 text-zinc-300 group-hover:text-zinc-500"
+              />
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                @mousedown="($event.shiftKey || $event.ctrlKey || $event.metaKey) && $event.preventDefault()"
+                @click="onOutlineRowClick(item, $event)"
+              >
+                <span
+                  v-if="item.depth === 1 && typeof item.columnIndex === 'number'"
+                  class="shrink-0 rounded bg-blue-50 px-1 py-0.5 font-mono text-[9px] font-bold text-blue-700"
+                >
+                  C{{ item.columnIndex + 1 }}
+                </span>
                 <span class="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-600">
                   {{ item.badge }}
                 </span>
@@ -853,7 +1048,7 @@ async function savePageMeta() {
                 <button
                   type="button"
                   class="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
-                  :disabled="idx === 0"
+                  :disabled="item.index === 0"
                   :title="isVi ? 'Đưa lên' : 'Move up'"
                   @click="moveOutlineBlock(item.pos, -1)"
                 >
@@ -861,8 +1056,7 @@ async function savePageMeta() {
                 </button>
                 <button
                   type="button"
-                  class="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
-                  :disabled="idx === outlineItems.length - 1"
+                  class="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
                   :title="isVi ? 'Đưa xuống' : 'Move down'"
                   @click="moveOutlineBlock(item.pos, 1)"
                 >

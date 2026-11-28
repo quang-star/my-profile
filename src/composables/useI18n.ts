@@ -11,19 +11,26 @@ function detectInitialLocale(): Locale {
 }
 
 const locale = ref<Locale>(detectInitialLocale())
+const pageLocaleOverride = ref<Locale | null>(null)
 
 export function useI18n() {
   watchEffect(() => {
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(STORAGE_KEY, locale.value)
-      document.documentElement.lang = locale.value
+      document.documentElement.lang = pageLocaleOverride.value ?? locale.value
     }
   })
 
   const isVi = computed(() => locale.value === 'vi')
+  const contentLocale = computed<Locale>(() => pageLocaleOverride.value ?? locale.value)
+  const isContentVi = computed(() => contentLocale.value === 'vi')
 
   function setLocale(next: Locale) {
     locale.value = next
+  }
+
+  function setPageLocaleOverride(next: Locale | null) {
+    pageLocaleOverride.value = next
   }
 
   function toggleLocale() {
@@ -41,7 +48,11 @@ export function useI18n() {
   return {
     locale,
     isVi,
+    pageLocaleOverride,
+    contentLocale,
+    isContentVi,
     setLocale,
+    setPageLocaleOverride,
     toggleLocale,
     t,
     tList,

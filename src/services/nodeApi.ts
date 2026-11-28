@@ -1,76 +1,53 @@
-import type { BlockChanges, ContentNode, NodeReorderItem, SaveNodePayload } from '@/types/node'
-import { getStoredToken } from '@/services/api'
-
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
-
-async function nodeRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken()
-  const headers = new Headers(options.headers)
-
-  if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
-    headers.set('Content-Type', 'application/json')
-  }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`)
-  }
-
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  })
-
-  if (!response.ok) {
-    let errorMessage = `HTTP ${response.status}`
-    try {
-      const data = (await response.json()) as { error?: string; message?: string }
-      errorMessage = data.error || data.message || errorMessage
-    } catch {
-      // Ignore non-JSON body
-    }
-    throw new Error(errorMessage)
-  }
-
-  if (response.status === 204) {
-    return undefined as T
-  }
-
-  return (await response.json()) as T
-}
+import { apiRequest } from '@/services/api'
+import type { BlockChanges, BlockState, ContentNode, NodeReorderItem, SaveNodePayload } from '@/types/node'
 
 export const nodeApi = {
-  getTree: () => nodeRequest<ContentNode[]>('/api/nodes'),
+  getPageTree: (pageId: string) =>
+    apiRequest<ContentNode[]>(`/api/pages/${encodeURIComponent(pageId)}/nodes`),
 
-  createNode: (payload: SaveNodePayload) =>
-    nodeRequest<ContentNode>('/api/admin/nodes', {
+  createNode: (pageId: string, payload: SaveNodePayload) =>
+    apiRequest<ContentNode>(`/api/pages/${encodeURIComponent(pageId)}/nodes`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateNode: (id: string, payload: SaveNodePayload) =>
-    nodeRequest<ContentNode>(`/api/admin/nodes/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
+  updateNode: (pageId: string, id: string, payload: SaveNodePayload) =>
+    apiRequest<ContentNode>(
+      `/api/pages/${encodeURIComponent(pageId)}/nodes/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
 
-  deleteNode: (id: string) =>
-    nodeRequest<void>(`/api/admin/nodes/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  deleteNode: (pageId: string, id: string) =>
+    apiRequest<void>(
+      `/api/pages/${encodeURIComponent(pageId)}/nodes/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
 
-  reorderNodes: (items: NodeReorderItem[]) =>
-    nodeRequest<ContentNode[]>('/api/admin/nodes/reorder', {
+  reorderNodes: (pageId: string, items: NodeReorderItem[]) =>
+    apiRequest<ContentNode[]>(`/api/pages/${encodeURIComponent(pageId)}/nodes/reorder`, {
       method: 'PUT',
       body: JSON.stringify({ items }),
     }),
 
-  applyChanges: (changes: BlockChanges) =>
-    nodeRequest<ContentNode[]>('/api/admin/nodes/changes', {
+  applyChanges: (pageId: string, changes: BlockChanges) =>
+    apiRequest<ContentNode[]>(`/api/pages/${encodeURIComponent(pageId)}/nodes/changes`, {
       method: 'PUT',
       body: JSON.stringify(changes),
     }),
 
-  resetDefaultTree: () =>
-    nodeRequest<ContentNode[]>('/api/admin/nodes/reset', {
+  resetDefaultTree: (pageId: string) =>
+    apiRequest<ContentNode[]>(`/api/pages/${encodeURIComponent(pageId)}/nodes/reset`, {
       method: 'POST',
+    }),
+
+  importNodes: (pageId: string, blocks: BlockState[]) =>
+    apiRequest<ContentNode[]>(`/api/pages/${encodeURIComponent(pageId)}/nodes/import`, {
+      method: 'POST',
+      body: JSON.stringify(blocks),
     }),
 }

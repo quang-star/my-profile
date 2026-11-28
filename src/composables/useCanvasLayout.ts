@@ -21,27 +21,39 @@ const canvasDevice = computed<CanvasDevice>(() => {
 
 function defaultColumns(value: number, width: number) {
   if (value === 12) return width >= 1024 ? 12 : 1
-  if (value === 4) return width >= 1024 ? 4 : width >= 640 ? 2 : 1
+  if (value >= 4 && value <= 6) return width >= 1024 ? value : width >= 640 ? 2 : 1
   return width >= 768 ? value : 1
 }
 
-function deviceAttrs(attrs: NodeAttrs, isGrid: boolean, includeOverrides = true): NodeAttrs {
+function deviceAttrs(
+  attrs: NodeAttrs,
+  isGrid: boolean,
+  includeOverrides = true,
+  device: CanvasDevice = canvasDevice.value,
+): NodeAttrs {
   const { responsive, ...base } = attrs
-  if (isGrid) base.cols = defaultColumns(Number(base.cols) || 2, canvasWidth.value)
-  return includeOverrides && canvasDevice.value !== 'desktop'
-    ? { ...base, ...responsive?.[canvasDevice.value] }
+  const width = editorActive.value
+    ? canvasDevices.find(({ id }) => id === device)!.width
+    : viewportWidth.value
+  if (isGrid) base.cols = defaultColumns(Number(base.cols) || 2, width)
+  return includeOverrides && device !== 'desktop'
+    ? { ...base, ...responsive?.[device] }
     : base
 }
 
-function saveDeviceAttrs(original: NodeAttrs, draft: NodeAttrs, isGrid: boolean): NodeAttrs {
-  if (canvasDevice.value === 'desktop') {
+function saveDeviceAttrs(
+  original: NodeAttrs,
+  draft: NodeAttrs,
+  isGrid: boolean,
+  device: CanvasDevice = canvasDevice.value,
+): NodeAttrs {
+  if (device === 'desktop') {
     return { ...draft, responsive: original.responsive }
   }
-  const device = canvasDevice.value
-  const inherited = deviceAttrs(original, isGrid, false)
+  const inherited = deviceAttrs(original, isGrid, false, device)
   const keys = new Set([...Object.keys(draft), ...Object.keys(inherited)])
   const overrides = Object.fromEntries([...keys]
-    .filter((key) => draft[key] !== inherited[key])
+    .filter((key) => JSON.stringify(draft[key]) !== JSON.stringify(inherited[key]))
     .map((key) => [key, draft[key] ?? null]))
   const responsive = { ...original.responsive }
   if (Object.keys(overrides).length) responsive[device] = overrides

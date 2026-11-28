@@ -29,7 +29,15 @@ import {
 import MediaLibraryModal from '@/components/pages/MediaLibraryModal.vue'
 import { useI18n } from '@/composables/useI18n'
 import { DOC_BLOCK_PRESETS } from '@/editor/documentPresets'
-import { unwrapBoxNode, wrapSelectionInBox } from '@/editor/editorState'
+import {
+  analyzeMultiSelection,
+  mergeOrWrapSelectedBlocks,
+  multiSelectedPositions,
+  showMultiSelectToast,
+  unwrapBoxNode,
+  unwrapSelectedBoxes,
+  wrapSelectionInBox,
+} from '@/editor/editorState'
 import {
   type TableBorderStyle,
   type TableCellPadding,
@@ -83,6 +91,48 @@ const currentFontFamily = computed(() => {
 })
 
 const currentColor = computed(() => props.editor?.getAttributes('textStyle')?.color || '#18181b')
+
+const multiInfo = computed(() => {
+  void multiSelectedPositions.value
+  return analyzeMultiSelection(props.editor)
+})
+
+function handleRibbonWrapOrMerge() {
+  const ed = props.editor
+  if (!ed) return
+  const info = multiInfo.value
+  if (info.count > 0) {
+    const count = info.count
+    const isMerge = info.mergeMode === 'merge'
+    if (mergeOrWrapSelectedBlocks(ed, 'card')) {
+      showMultiSelectToast(
+        isVi.value
+          ? (isMerge ? `Đã gộp ${count} khối vào 1 khung` : `Đã đóng khung ${count} khối`)
+          : (isMerge ? `Merged ${count} blocks into 1 frame` : `Wrapped ${count} blocks in a frame`),
+      )
+    }
+    return
+  }
+  if (wrapSelectionInBox(ed)) {
+    showMultiSelectToast(isVi.value ? 'Đã gom đoạn đang chọn vào khung' : 'Wrapped selection in a frame')
+  }
+}
+
+function handleRibbonUnwrap() {
+  const ed = props.editor
+  if (!ed) return
+  const info = multiInfo.value
+  if (info.canUnwrap) {
+    const boxCount = info.boxCount
+    if (unwrapSelectedBoxes(ed)) {
+      showMultiSelectToast(isVi.value ? `Đã bỏ ${boxCount} khung` : `Removed ${boxCount} frame(s)`)
+    }
+    return
+  }
+  if (unwrapBoxNode(ed)) {
+    showMultiSelectToast(isVi.value ? 'Đã tách khỏi khung' : 'Removed frame wrapper')
+  }
+}
 
 const currentParagraphLineHeight = computed(() => {
   const ed = props.editor
@@ -499,22 +549,35 @@ onBeforeUnmount(() => document.removeEventListener('click', handleDocClick))
         </div>
       </div>
 
-      <!-- Wrap Selection in Section Box / Ungroup -->
+      <!-- Wrap Selection in Section Box / Merge / Ungroup -->
       <button
         type="button"
-        class="ribbon-btn gap-1"
-        :title="isVi ? 'Gom các dòng đang chọn vào 1 Khung để kéo cả cụm' : 'Group selected blocks into a Box frame'"
-        @click="wrapSelectionInBox(editor)"
+        class="ribbon-btn gap-1 disabled:cursor-not-allowed disabled:opacity-40"
+        :disabled="multiInfo.count > 0 && !multiInfo.canWrapOrMerge"
+        :title="multiInfo.count > 0 && !multiInfo.canWrapOrMerge
+          ? (isVi ? multiInfo.disabledMergeReasonVi : multiInfo.disabledMergeReasonEn)
+          : (multiInfo.count > 0 && multiInfo.mergeMode === 'merge'
+            ? (isVi ? 'Gộp các khối đã chọn thành 1 khung' : 'Merge selected blocks into one frame')
+            : (isVi ? 'Gom các dòng hoặc khối đang chọn vào 1 Khung' : 'Group selected blocks into a Box frame'))"
+        @click="handleRibbonWrapOrMerge"
       >
         <Group class="size-3.5" />
-        <span class="hidden lg:inline text-[11px] font-semibold">{{ isVi ? 'Gom khung' : 'Group' }}</span>
+        <span class="hidden lg:inline text-[11px] font-semibold">
+          {{
+            multiInfo.count > 0 && multiInfo.mergeMode === 'merge'
+              ? (isVi ? 'Merge khung' : 'Merge frame')
+              : (multiInfo.count > 0
+                ? (isVi ? 'Đóng khung' : 'Wrap frame')
+                : (isVi ? 'Gom khung' : 'Group'))
+          }}
+        </span>
       </button>
       <button
         type="button"
-        class="ribbon-btn"
-        :disabled="!editor.isActive('boxBlock')"
-        :title="isVi ? 'Tách khỏi khung hiện tại' : 'Ungroup enclosing Box'"
-        @click="unwrapBoxNode(editor)"
+        class="ribbon-btn disabled:cursor-not-allowed disabled:opacity-40"
+        :disabled="!editor.isActive('boxBlock') && !multiInfo.canUnwrap"
+        :title="isVi ? 'Bỏ khung (giữ nguyên nội dung bên trong)' : 'Ungroup enclosing Box'"
+        @click="handleRibbonUnwrap"
       >
         <Ungroup class="size-3.5" />
       </button>

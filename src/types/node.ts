@@ -18,8 +18,10 @@ export type CanvasDevice = 'desktop' | 'tablet' | 'phone'
 
 export interface NodeAttrs {
   anchor?: string
+  navLabel?: string
   level?: 'h1' | 'h2' | 'h3' | 'h4'
   cols?: number
+  colWidths?: number[]
   colSpan?: number
   colStart?: number
   blockWidth?: number
@@ -34,6 +36,9 @@ export interface NodeAttrs {
   bgColor?: string
   textColor?: string
   borderColor?: string
+  borderWidth?: '0' | '1' | '2'
+  borderStyle?: 'solid' | 'dashed'
+  shadow?: 'none' | 'sm' | 'md' | 'lg'
   dotColor?: string
   value?: string
   valueColor?: string

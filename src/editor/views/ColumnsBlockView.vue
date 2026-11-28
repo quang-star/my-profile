@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { ArrowDown, ArrowUp, Columns2, Copy, GripVertical, Settings2, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Check, Columns2, Copy, GripVertical, Settings2, Trash2 } from '@lucide/vue'
 import { NodeViewContent, NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
 import {
   deleteBlockNode,
   duplicateBlockNode,
+  handleBlockSelectInteraction,
+  isBlockPosSelected,
   moveBlockNode,
+  multiSelectPreviewAction,
+  multiSelectedPositions,
   requestOpenBlockSettings,
 } from '@/editor/editorState'
 import type { ColumnsBlockAttrs } from '@/editor/extensions/ColumnsBlock'
@@ -14,6 +18,17 @@ const props = defineProps(nodeViewProps)
 
 const editable = computed(() => props.editor.isEditable)
 const attrs = computed(() => props.node.attrs as ColumnsBlockAttrs)
+const isMultiSelected = computed(() => {
+  void multiSelectedPositions.value
+  return editable.value && isBlockPosSelected(props.getPos())
+})
+
+function onSelectToggle(event: MouseEvent) {
+  const pos = props.getPos()
+  if (typeof pos === 'number') {
+    handleBlockSelectInteraction(props.editor, pos, event)
+  }
+}
 
 const directHover = ref(false)
 const gridHostRef = ref<HTMLElement | null>(null)
@@ -116,6 +131,8 @@ onBeforeUnmount(() => {
       'is-editable-cols': editable,
       'is-direct-hovered-cols': editable && directHover,
       'is-selected-cols': editable && selected,
+      'cv-multi-selected': isMultiSelected,
+      'cv-multi-preview-merge': isMultiSelected && multiSelectPreviewAction === 'merge',
     }"
     :style="wrapperStyle"
     @mouseover.stop="directHover = true"
@@ -125,11 +142,25 @@ onBeforeUnmount(() => {
       v-if="editable"
       class="no-print pointer-events-none absolute -top-3.5 right-2 z-20 flex items-center gap-0.5 rounded-lg border border-zinc-200 bg-white px-1 py-0.5 text-[11px] font-semibold text-zinc-600 opacity-0 shadow-sm transition-opacity"
       :class="{
-        '!pointer-events-auto !opacity-100': directHover || selected,
-        'border-blue-400': selected,
+        '!pointer-events-auto !opacity-100': directHover || selected || isMultiSelected,
+        'border-emerald-400': isMultiSelected,
+        'border-blue-400': selected && !isMultiSelected,
       }"
       contenteditable="false"
     >
+      <button
+        type="button"
+        data-block-select
+        class="mr-0.5 flex size-4 items-center justify-center rounded border transition-colors"
+        :class="isMultiSelected
+          ? 'border-emerald-600 bg-emerald-600 text-white'
+          : 'border-zinc-300 bg-white text-transparent hover:border-emerald-500'"
+        title="Chọn khối (Shift+Click: dải liên tiếp · Ctrl+Click: nhiều khối)"
+        @mousedown.prevent
+        @click.stop="onSelectToggle($event)"
+      >
+        <Check class="size-2.5 stroke-[3]" />
+      </button>
       <button
         type="button"
         data-drag-handle

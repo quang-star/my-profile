@@ -304,6 +304,43 @@
     height: 0;
   }
 
+  /* Multi-block selection highlight & action previews (edit mode only) */
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-multi-selected {
+    outline: 2px solid #10b981;
+    outline-offset: 2px;
+    border-radius: 8px;
+    background-color: rgba(16, 185, 129, 0.06);
+  }
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-box-wrapper.cv-multi-selected,
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-columns-wrapper.cv-multi-selected {
+    outline: none;
+    background-color: transparent;
+  }
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-box-wrapper.cv-multi-selected > .cv-box-inner {
+    outline: 2px solid #10b981;
+    outline-offset: 2px;
+  }
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-columns-wrapper.cv-multi-selected > .relative > .cv-columns-grid {
+    outline: 2px solid #10b981;
+    outline-offset: 3px;
+    border-radius: 10px;
+  }
+
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-multi-preview-merge:not(.cv-box-wrapper):not(.cv-columns-wrapper),
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-box-wrapper.cv-multi-preview-merge > .cv-box-inner,
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-columns-wrapper.cv-multi-preview-merge > .relative > .cv-columns-grid {
+    outline: 2px dashed #059669 !important;
+    outline-offset: 3px;
+    background-color: rgba(16, 185, 129, 0.11) !important;
+  }
+
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-multi-preview-unwrap:not(.cv-box-wrapper),
+  .tiptap-doc-content .ProseMirror[contenteditable="true"] .cv-box-wrapper.cv-multi-preview-unwrap > .cv-box-inner {
+    outline: 2px dashed #d97706 !important;
+    outline-offset: 2px;
+    background-color: rgba(245, 158, 11, 0.08) !important;
+  }
+
   @media (max-width: 639px) {
     .cv-cols-stack-mobile {
       grid-template-columns: minmax(0, 1fr) !important;
@@ -319,6 +356,9 @@
   display: none !important;
 }
 
+.is-pdf-exporting .cv-multi-selected,
+.is-pdf-exporting .cv-multi-preview-merge,
+.is-pdf-exporting .cv-multi-preview-unwrap,
 .is-pdf-exporting .is-selected-box > .cv-box-inner,
 .is-pdf-exporting .is-selected-cols > .cv-columns-grid,
 .is-pdf-exporting .is-selected-divider .cv-divider-hit,
@@ -347,6 +387,9 @@
     margin: 12mm;
   }
 
+  .cv-multi-selected,
+  .cv-multi-preview-merge,
+  .cv-multi-preview-unwrap,
   .cv-column-cell,
   .cv-box-inner,
   .cv-columns-grid,

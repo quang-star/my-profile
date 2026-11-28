@@ -1,18 +1,51 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Bold, Copy, Italic, Link2, Minus, Plus, RemoveFormatting, Strikethrough, Trash2, Underline } from '@lucide/vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  Check,
+  Columns2,
+  Copy,
+  Group,
+  Italic,
+  Link2,
+  Minus,
+  Plus,
+  RemoveFormatting,
+  Strikethrough,
+  Trash2,
+  Underline,
+  Undo2,
+  Ungroup,
+  X,
+} from '@lucide/vue'
 import type { JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { useI18n } from '@/composables/useI18n'
 import { createDocumentExtensions } from '@/editor/createDocumentEditor'
 import {
+  analyzeMultiSelection,
+  clearMultiSelection,
+  clearMultiSelectToast,
+  convertSelectedToColumns,
   deleteBlockNode,
+  deleteSelectedBlocks,
   deleteTableRowAt,
   duplicateBlockNode,
+  handleBlockSelectInteraction,
   insertTableRowBelow,
+  isBlockPosSelected,
+  mergeOrWrapSelectedBlocks,
   moveBlockNode,
   moveTableRow,
+  multiSelectedPositions,
+  multiSelectToast,
+  resolveSelectableBlock,
+  setMultiSelectPreviewAction,
+  showMultiSelectToast,
+  unwrapSelectedBoxes,
 } from '@/editor/editorState'
 import type { PageTheme } from '@/types/saas'
 import { buildSheetStyle } from '@/utils/pageTheme'
@@ -81,6 +114,17 @@ const pageBreakPositions = computed(() => {
 })
 
 let resizeObserver: ResizeObserver | null = null
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!props.editable || !activeEditor.value) return
+  if (event.key === 'Escape' && multiSelectedPositions.value.length > 0) {
+    const activeEl = document.activeElement as HTMLElement | null
+    if (!activeEl?.closest('.ProseMirror')) {
+      event.preventDefault()
+      clearMultiSelection(activeEditor.value)
+    }
+  }
+}
+
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && sheetRef.value) {
     sheetHeightPx.value = sheetRef.value.offsetHeight
@@ -91,9 +135,10 @@ onMounted(() => {
     })
     resizeObserver.observe(sheetRef.value)
   }
+  window.addEventListener('keydown', onWindowKeydown)
 })
 
-// Floating hover controls (Table Row & Top-Level Block)
+// Floating hover controls (Table Row & Selectable Block)
 interface HoverRowState {
   pos: number
   top: number
@@ -103,6 +148,7 @@ interface HoverRowState {
 interface HoverBlockState {
   pos: number
   top: number
+  right: number
   label: string
 }
 
@@ -170,7 +216,7 @@ function onSheetMouseMove(event: MouseEvent) {
   }
   hoverRow.value = null
 
-  // 2. Check standard top-level block hover (skip custom NodeViews which already have their own bars)
+  // 2. Check standard selectable block hover (top-level or inside columnCell; skip custom NodeViews)
   const proseMirror = sheetEl.querySelector('.ProseMirror')
   if (!proseMirror) {
     hoverBlock.value = null
@@ -178,7 +224,11 @@ function onSheetMouseMove(event: MouseEvent) {
   }
 
   let el: HTMLElement | null = target
-  while (el && el.parentElement !== proseMirror) {
+  while (
+    el &&
+    el.parentElement !== proseMirror &&
+    !el.parentElement?.classList.contains('cv-column-cell')
+  ) {
     el = el.parentElement
   }
   if (
@@ -194,22 +244,12 @@ function onSheetMouseMove(event: MouseEvent) {
 
   try {
     const rawPos = ed.view.posAtDOM(el, 0)
-    const clampedPos = Math.max(0, Math.min(rawPos, ed.state.doc.content.size))
-    const $pos = ed.state.doc.resolve(clampedPos)
-    let blockPos: number | null = null
-    if ($pos.depth >= 1) {
-      blockPos = $pos.before(1)
-    } else if (ed.state.doc.nodeAt(clampedPos)) {
-      blockPos = clampedPos
-    } else if (clampedPos > 0) {
-      const prev = ed.state.doc.resolve(clampedPos - 1)
-      if (prev.depth >= 1) blockPos = prev.before(1)
-    }
+    const blockRef = resolveSelectableBlock(ed.state.doc, rawPos)
 
-    if (blockPos !== null) {
-      const node = ed.state.doc.nodeAt(blockPos)
+    if (blockRef) {
+      const { pos: blockPos, node } = blockRef
       // Don't float a toolbar on the lone empty placeholder paragraph
-      if (!node || (ed.state.doc.childCount === 1 && !node.textContent.trim())) {
+      if (ed.state.doc.childCount === 1 && !node.textContent.trim()) {
         hoverBlock.value = null
         return
       }
@@ -228,6 +268,7 @@ function onSheetMouseMove(event: MouseEvent) {
       hoverBlock.value = {
         pos: blockPos,
         top: Math.max(4, (elRect.top - sheetRect.top) / scale - 14),
+        right: Math.max(8, (sheetRect.right - elRect.right) / scale + 4),
         label,
       }
       return
@@ -236,6 +277,74 @@ function onSheetMouseMove(event: MouseEvent) {
     // ignore transient DOM sync errors
   }
   hoverBlock.value = null
+}
+
+function onHoverSelectClick(event: MouseEvent) {
+  if (!activeEditor.value || !hoverBlock.value) return
+  handleBlockSelectInteraction(activeEditor.value, hoverBlock.value.pos, event)
+}
+
+const selectionInfo = computed(() => {
+  void multiSelectedPositions.value
+  return props.editable ? analyzeMultiSelection(activeEditor.value) : null
+})
+
+function handleActionMerge() {
+  const ed = activeEditor.value
+  const info = selectionInfo.value
+  if (!ed || !info || !info.canWrapOrMerge) return
+  const count = info.count
+  const isMerge = info.mergeMode === 'merge'
+  if (mergeOrWrapSelectedBlocks(ed, 'card')) {
+    showMultiSelectToast(
+      isVi.value
+        ? (isMerge ? `Đã gộp ${count} khối vào 1 khung` : `Đã đóng khung ${count} khối`)
+        : (isMerge ? `Merged ${count} blocks into 1 frame` : `Wrapped ${count} blocks in a frame`),
+    )
+  }
+}
+
+function handleActionUnwrap() {
+  const ed = activeEditor.value
+  const info = selectionInfo.value
+  if (!ed || !info || !info.canUnwrap) return
+  const boxCount = info.boxCount
+  if (unwrapSelectedBoxes(ed)) {
+    showMultiSelectToast(
+      isVi.value ? `Đã bỏ ${boxCount} khung` : `Removed ${boxCount} frame(s)`,
+    )
+  }
+}
+
+function handleActionColumns() {
+  const ed = activeEditor.value
+  const info = selectionInfo.value
+  if (!ed || !info || !info.canColumns) return
+  const count = info.count
+  if (convertSelectedToColumns(ed)) {
+    showMultiSelectToast(
+      isVi.value ? `Đã xếp ${count} khối thành ${count} cột` : `Arranged ${count} blocks into ${count} columns`,
+    )
+  }
+}
+
+function handleActionDelete() {
+  const ed = activeEditor.value
+  const info = selectionInfo.value
+  if (!ed || !info || info.count === 0) return
+  const count = info.count
+  if (deleteSelectedBlocks(ed)) {
+    showMultiSelectToast(
+      isVi.value ? `Đã xóa ${count} khối` : `Deleted ${count} block(s)`,
+    )
+  }
+}
+
+function handleToastUndo() {
+  const ed = activeEditor.value
+  if (!ed) return
+  ed.chain().focus().undo().run()
+  clearMultiSelectToast()
 }
 
 function handleMoveRow(dir: -1 | 1) {
@@ -382,6 +491,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
   if (boundBubbleEditor) {
     boundBubbleEditor.off('selectionUpdate', updateBubbleMenu)
     boundBubbleEditor.off('transaction', updateBubbleMenu)
@@ -478,15 +588,28 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- Floating Top-Level Block Controls on Hover -->
+        <!-- Floating Selectable Block Controls on Hover -->
         <div
           v-else-if="editable && hoverBlock"
-          class="no-print absolute right-2 z-20 flex items-center gap-0.5 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-600 shadow-sm backdrop-blur-xs"
-          :style="{ top: `${hoverBlock.top}px` }"
+          class="no-print absolute z-20 flex items-center gap-0.5 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-600 shadow-sm backdrop-blur-xs"
+          :style="{ top: `${hoverBlock.top}px`, right: `${hoverBlock.right}px` }"
           contenteditable="false"
           @mouseenter="cancelHideTimer"
           @mouseleave="scheduleHideHover"
         >
+          <button
+            type="button"
+            data-block-select
+            class="mr-0.5 flex size-4 items-center justify-center rounded border transition-colors"
+            :class="isBlockPosSelected(hoverBlock.pos)
+              ? 'border-emerald-600 bg-emerald-600 text-white'
+              : 'border-zinc-300 bg-white text-transparent hover:border-emerald-500'"
+            :title="isVi ? 'Chọn khối (Shift+Click: dải liên tiếp · Ctrl+Click: nhiều khối)' : 'Select block (Shift+Click: range · Ctrl+Click: toggle)'"
+            @mousedown.prevent
+            @click.stop="onHoverSelectClick($event)"
+          >
+            <Check class="size-2.5 stroke-[3]" />
+          </button>
           <span class="px-1 text-[10px] font-bold uppercase text-zinc-400">{{ hoverBlock.label }}</span>
           <button
             type="button"
@@ -667,6 +790,118 @@ onBeforeUnmount(() => {
           </form>
         </div>
       </div>
+    </div>
+
+    <!-- Floating Multi-Block Action Bar -->
+    <div
+      v-if="editable && selectionInfo && selectionInfo.count > 0 && activeEditor"
+      class="no-print fixed bottom-5 left-1/2 z-40 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl border border-zinc-800/80 bg-zinc-900/95 px-3 py-1.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-md"
+      data-editor-control
+    >
+      <span class="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+        {{ isVi ? `Đã chọn ${selectionInfo.count} khối` : `${selectionInfo.count} selected` }}
+      </span>
+      <span
+        v-if="selectionInfo.count === 1"
+        class="hidden text-[11px] font-normal text-zinc-400 sm:inline"
+      >
+        {{ isVi ? 'Shift/Ctrl + Click để chọn thêm' : 'Shift/Ctrl + Click to select more' }}
+      </span>
+
+      <span class="h-4 w-px bg-zinc-700" />
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+        :disabled="!selectionInfo.canWrapOrMerge"
+        :title="!selectionInfo.canWrapOrMerge
+          ? (isVi ? selectionInfo.disabledMergeReasonVi : selectionInfo.disabledMergeReasonEn)
+          : (selectionInfo.mergeMode === 'merge'
+            ? (isVi ? 'Gộp các khối đã chọn thành 1 khung duy nhất' : 'Merge selected blocks into one frame')
+            : (isVi ? 'Đóng khung các khối đã chọn' : 'Wrap selected blocks in a frame'))"
+        @mouseenter="setMultiSelectPreviewAction(activeEditor, selectionInfo.canWrapOrMerge ? 'merge' : 'none')"
+        @mouseleave="setMultiSelectPreviewAction(activeEditor, 'none')"
+        @click="handleActionMerge"
+      >
+        <Group class="size-3.5" />
+        <span>
+          {{
+            selectionInfo.mergeMode === 'merge'
+              ? (isVi ? 'Merge khung' : 'Merge frame')
+              : (isVi ? 'Đóng khung' : 'Wrap frame')
+          }}
+        </span>
+      </button>
+
+      <button
+        v-if="selectionInfo.canUnwrap"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/30"
+        :title="isVi ? 'Tách vỏ khung, giữ nguyên nội dung bên trong' : 'Remove frame wrapper and keep content'"
+        @mouseenter="setMultiSelectPreviewAction(activeEditor, 'unwrap')"
+        @mouseleave="setMultiSelectPreviewAction(activeEditor, 'none')"
+        @click="handleActionUnwrap"
+      >
+        <Ungroup class="size-3.5" />
+        <span>
+          {{ isVi ? 'Bỏ khung' : 'Unwrap' }}<template v-if="selectionInfo.boxCount > 1"> ({{ selectionInfo.boxCount }})</template>
+        </span>
+      </button>
+
+      <button
+        v-if="selectionInfo.canColumns"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-xl bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-zinc-100 transition-colors hover:bg-zinc-700"
+        :title="isVi ? 'Xếp ngang thành các cột bằng nhau' : 'Arrange side-by-side into columns'"
+        @click="handleActionColumns"
+      >
+        <Columns2 class="size-3.5 text-sky-400" />
+        <span>{{ isVi ? `Xếp ${selectionInfo.count} cột` : `${selectionInfo.count} Columns` }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-xl bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-300 transition-colors hover:bg-rose-500/30"
+        :title="isVi ? 'Xóa các khối đang chọn (Backspace/Del)' : 'Delete selected blocks'"
+        @click="handleActionDelete"
+      >
+        <Trash2 class="size-3.5" />
+        <span class="hidden sm:inline">{{ isVi ? 'Xóa' : 'Delete' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="rounded-full p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
+        :title="isVi ? 'Bỏ chọn (Esc)' : 'Clear selection (Esc)'"
+        @click="clearMultiSelection(activeEditor)"
+      >
+        <X class="size-3.5" />
+      </button>
+    </div>
+
+    <!-- Undo Toast Banner -->
+    <div
+      v-else-if="editable && multiSelectToast && activeEditor"
+      class="no-print fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-zinc-800 bg-zinc-900/95 px-3.5 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-md"
+      data-editor-control
+    >
+      <span>{{ multiSelectToast.message }}</span>
+      <button
+        v-if="multiSelectToast.canUndo"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-emerald-500"
+        @click="handleToastUndo"
+      >
+        <Undo2 class="size-3" />
+        <span>{{ isVi ? 'Hoàn tác' : 'Undo' }}</span>
+      </button>
+      <button
+        type="button"
+        class="rounded-full p-0.5 text-zinc-400 hover:text-white"
+        @click="clearMultiSelectToast"
+      >
+        <X class="size-3.5" />
+      </button>
     </div>
 
     <!-- Floating Zoom Control -->

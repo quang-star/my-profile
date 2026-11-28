@@ -17,6 +17,7 @@ import { DividerBlock } from '@/editor/extensions/DividerBlock'
 import { FontSize } from '@/editor/extensions/FontSize'
 import { LineHeight } from '@/editor/extensions/LineHeight'
 import { LinkButtonBlock } from '@/editor/extensions/LinkButtonBlock'
+import { MultiBlockSelection } from '@/editor/extensions/MultiBlockSelection'
 import { ResizableImage } from '@/editor/extensions/ResizableImage'
 import { SkillBarBlock } from '@/editor/extensions/SkillBarBlock'
 import {
@@ -78,5 +79,6 @@ export function createDocumentExtensions(placeholderText = 'Bắt đầu gõ nh�
     SkillBarBlock,
     BadgeListBlock,
     LinkButtonBlock,
+    MultiBlockSelection,
   ]
 }

@@ -1,12 +1,13 @@
 import type {
-  ContactMessage,
-  EducationItem,
-  ExperienceItem,
-  LoginResponse,
-  ProfileData,
-  ProjectItem,
-  SkillGroup,
-} from '@/types/profile'
+  AuthResponse,
+  ChangePasswordPayload,
+  ForgotPasswordResponse,
+  GoogleConfigResponse,
+  MyFilesResponse,
+  RegisterPayload,
+  UpdateAccountPayload,
+  UserProfile,
+} from '@/types/saas'
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const TOKEN_KEY = 'my-profile-admin-jwt'
@@ -25,7 +26,15 @@ export function setStoredToken(token: string | null) {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken()
   const headers = new Headers(options.headers)
 
@@ -49,7 +58,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // Ignore non-JSON body
     }
-    throw new Error(errorMessage)
+    throw new ApiError(response.status, errorMessage)
   }
 
   if (response.status === 204) {
@@ -59,116 +68,75 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return (await response.json()) as T
 }
 
-export const portfolioApi = {
-  getPortfolio: () => request<ProfileData>('/api/portfolio'),
-
-  submitContact: (payload: { name: string; email: string; subject: string; message: string }) =>
-    request<ContactMessage>('/api/contact', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
+export const authApi = {
   login: (username: string, password: string) =>
-    request<LoginResponse>('/api/auth/login', {
+    apiRequest<AuthResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
 
-  me: () => request<{ username: string; role: string }>('/api/auth/me'),
+  register: (payload: RegisterPayload) =>
+    apiRequest<AuthResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
-  updateProfile: (payload: Omit<ProfileData, 'skills' | 'experiences' | 'education' | 'projects'> & { isDraft: boolean }) =>
-    request<ProfileData>('/api/admin/profile', {
+  getGoogleConfig: () => apiRequest<GoogleConfigResponse>('/api/auth/google-config'),
+
+  googleLogin: (credential: string, preferredUsername?: string) =>
+    apiRequest<AuthResponse>('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential, preferredUsername }),
+    }),
+
+  updateProfile: (payload: UpdateAccountPayload) =>
+    apiRequest<AuthResponse>('/api/auth/profile', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
+  changePassword: (payload: ChangePasswordPayload) =>
+    apiRequest<{ message: string }>('/api/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  forgotPassword: (email: string) =>
+    apiRequest<ForgotPasswordResponse>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  resetPassword: (token: string, newPassword: string) =>
+    apiRequest<{ message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, newPassword }),
+    }),
+
+  me: () => apiRequest<UserProfile>('/api/auth/me'),
+}
+
+export const fileApi = {
   uploadFile: (file: File) => {
     const formData = new FormData()
     formData.append('file', file)
-    return request<{ id: string; url: string; filename: string; contentType: string }>('/api/admin/upload', {
-      method: 'POST',
-      body: formData,
-    })
+    return apiRequest<{ id: string; url: string; filename: string; contentType: string; sizeBytes: number }>(
+      '/api/upload',
+      {
+        method: 'POST',
+        body: formData,
+      },
+    )
   },
 
-  createSkill: (payload: Omit<SkillGroup, 'id'> & { id?: string }) =>
-    request<SkillGroup>('/api/admin/skills', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  listMyFiles: () => apiRequest<MyFilesResponse>('/api/my/files'),
 
-  updateSkill: (id: string, payload: SkillGroup) =>
-    request<SkillGroup>(`/api/admin/skills/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteSkill: (id: string) =>
-    request<void>(`/api/admin/skills/${encodeURIComponent(id)}`, {
+  deleteFile: (id: string) =>
+    apiRequest<void>(`/api/files/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+}
 
-  createEducation: (payload: Omit<EducationItem, 'id'> & { id?: string }) =>
-    request<EducationItem>('/api/admin/education', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  updateEducation: (id: string, payload: EducationItem) =>
-    request<EducationItem>(`/api/admin/education/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteEducation: (id: string) =>
-    request<void>(`/api/admin/education/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  createExperience: (payload: Omit<ExperienceItem, 'id'> & { id?: string }) =>
-    request<ExperienceItem>('/api/admin/experiences', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  updateExperience: (id: string, payload: ExperienceItem) =>
-    request<ExperienceItem>(`/api/admin/experiences/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteExperience: (id: string) =>
-    request<void>(`/api/admin/experiences/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  createProject: (payload: Omit<ProjectItem, 'id'> & { id?: string }) =>
-    request<ProjectItem>('/api/admin/projects', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  updateProject: (id: string, payload: ProjectItem) =>
-    request<ProjectItem>(`/api/admin/projects/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteProject: (id: string) =>
-    request<void>(`/api/admin/projects/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  getMessages: () => request<ContactMessage[]>('/api/admin/messages'),
-
-  markMessageRead: (id: number, read: boolean) =>
-    request<ContactMessage>(`/api/admin/messages/${id}/read`, {
-      method: 'PATCH',
-      body: JSON.stringify({ read }),
-    }),
-
-  deleteMessage: (id: number) =>
-    request<void>(`/api/admin/messages/${id}`, {
-      method: 'DELETE',
-    }),
+export const portfolioApi = {
+  uploadFile: fileApi.uploadFile,
 }

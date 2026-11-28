@@ -242,7 +242,106 @@ export interface TestAiConfigResponse {
 
 export interface AiStatusResponse {
   available: boolean
-  model: string
+}
+
+export type HomeSectionState = 'visible' | 'coming_soon' | 'hidden'
+
+export interface HomeConfig {
+  heroPreview: HomeSectionState
+  featured: HomeSectionState
+  features: HomeSectionState
+  templates: HomeSectionState
+  howItWorks: HomeSectionState
+  bottomCta: HomeSectionState
+}
+
+export const DEFAULT_HOME_CONFIG: HomeConfig = {
+  heroPreview: 'coming_soon',
+  featured: 'coming_soon',
+  features: 'coming_soon',
+  templates: 'coming_soon',
+  howItWorks: 'coming_soon',
+  bottomCta: 'hidden',
+}
+
+const VALID_HOME_SECTION_STATES = new Set<HomeSectionState>(['visible', 'coming_soon', 'hidden'])
+
+function normalizeHomeState(raw: unknown, fallback: HomeSectionState): HomeSectionState {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim().toLowerCase() as HomeSectionState
+  return VALID_HOME_SECTION_STATES.has(trimmed) ? trimmed : fallback
+}
+
+export function normalizeHomeConfig(
+  raw?: Partial<Record<keyof HomeConfig, string>> | null,
+): HomeConfig {
+  return {
+    heroPreview: normalizeHomeState(raw?.heroPreview, DEFAULT_HOME_CONFIG.heroPreview),
+    featured: normalizeHomeState(raw?.featured, DEFAULT_HOME_CONFIG.featured),
+    features: normalizeHomeState(raw?.features, DEFAULT_HOME_CONFIG.features),
+    templates: normalizeHomeState(raw?.templates, DEFAULT_HOME_CONFIG.templates),
+    howItWorks: normalizeHomeState(raw?.howItWorks, DEFAULT_HOME_CONFIG.howItWorks),
+    bottomCta: normalizeHomeState(raw?.bottomCta, DEFAULT_HOME_CONFIG.bottomCta),
+  }
+}
+
+export type FeatureFlagKey =
+  | 'registrationEnabled'
+  | 'googleLoginEnabled'
+  | 'aiCopilotEnabled'
+  | 'aiTranslateEnabled'
+  | 'cvImportEnabled'
+  | 'pdfExportEnabled'
+  | 'mediaUploadEnabled'
+  | 'publicTemplatesEnabled'
+  | 'publicContactEnabled'
+
+export interface FeatureFlags {
+  registrationEnabled: boolean
+  googleLoginEnabled: boolean
+  aiCopilotEnabled: boolean
+  aiTranslateEnabled: boolean
+  cvImportEnabled: boolean
+  pdfExportEnabled: boolean
+  mediaUploadEnabled: boolean
+  publicTemplatesEnabled: boolean
+  publicContactEnabled: boolean
+  maintenanceMode: boolean
+  maintenanceMessage: string
+}
+
+export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
+  registrationEnabled: true,
+  googleLoginEnabled: true,
+  aiCopilotEnabled: true,
+  aiTranslateEnabled: true,
+  cvImportEnabled: true,
+  pdfExportEnabled: true,
+  mediaUploadEnabled: true,
+  publicTemplatesEnabled: true,
+  publicContactEnabled: true,
+  maintenanceMode: false,
+  maintenanceMessage: '',
+}
+
+function boolOrDefault(raw: unknown, fallback: boolean): boolean {
+  return typeof raw === 'boolean' ? raw : fallback
+}
+
+export function normalizeFeatureFlags(raw?: Partial<FeatureFlags> | null): FeatureFlags {
+  return {
+    registrationEnabled: boolOrDefault(raw?.registrationEnabled, DEFAULT_FEATURE_FLAGS.registrationEnabled),
+    googleLoginEnabled: boolOrDefault(raw?.googleLoginEnabled, DEFAULT_FEATURE_FLAGS.googleLoginEnabled),
+    aiCopilotEnabled: boolOrDefault(raw?.aiCopilotEnabled, DEFAULT_FEATURE_FLAGS.aiCopilotEnabled),
+    aiTranslateEnabled: boolOrDefault(raw?.aiTranslateEnabled, DEFAULT_FEATURE_FLAGS.aiTranslateEnabled),
+    cvImportEnabled: boolOrDefault(raw?.cvImportEnabled, DEFAULT_FEATURE_FLAGS.cvImportEnabled),
+    pdfExportEnabled: boolOrDefault(raw?.pdfExportEnabled, DEFAULT_FEATURE_FLAGS.pdfExportEnabled),
+    mediaUploadEnabled: boolOrDefault(raw?.mediaUploadEnabled, DEFAULT_FEATURE_FLAGS.mediaUploadEnabled),
+    publicTemplatesEnabled: boolOrDefault(raw?.publicTemplatesEnabled, DEFAULT_FEATURE_FLAGS.publicTemplatesEnabled),
+    publicContactEnabled: boolOrDefault(raw?.publicContactEnabled, DEFAULT_FEATURE_FLAGS.publicContactEnabled),
+    maintenanceMode: boolOrDefault(raw?.maintenanceMode, DEFAULT_FEATURE_FLAGS.maintenanceMode),
+    maintenanceMessage: typeof raw?.maintenanceMessage === 'string' ? raw.maintenanceMessage.trim().slice(0, 280) : '',
+  }
 }
 
 const VALID_FONT_FAMILIES = new Set<PageFontFamily>([
