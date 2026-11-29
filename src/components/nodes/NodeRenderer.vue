@@ -1,14 +1,17 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, useTemplateRef, watch, type CSSProperties } from 'vue'
-import { ArrowDown, ArrowUp, CornerUpLeft, ExternalLink, GripVertical, Pencil, Send, Settings2, Star, Trash2 } from '@lucide/vue'
+import {
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Columns2, CornerUpLeft, ExternalLink, GripVertical,
+  Pencil, Rows2, Settings2, Star, Trash2,
+} from '@lucide/vue'
+import InlineTextToolbar from './InlineTextToolbar.vue'
 import NodeInsertMenu from './NodeInsertMenu.vue'
-import { getNodeIcon } from './nodeIcons'
+import { getNodeIcon, nodeIconId } from './nodeIcons'
 import { useI18n } from '@/composables/useI18n'
+import { useNodeDrag } from '@/composables/useNodeDrag'
 import { useNodes } from '@/composables/useNodes'
 import { useCanvasLayout } from '@/composables/useCanvasLayout'
 import { resizeHandles, useNodeResize } from '@/composables/useNodeResize'
-import { usePortfolio } from '@/composables/usePortfolio'
-import { portfolioApi } from '@/services/api'
 import type { ContentNode } from '@/types/node'
 import type { Locale } from '@/types/profile'
 import { sanitizeRichHtml } from '@/utils/sanitizeHtml'
@@ -19,18 +22,17 @@ const props = defineProps<{
   node: ContentNode
 }>()
 
-const { isVi, locale } = useI18n()
-const { editMode } = usePortfolio()
+const { isVi, contentLocale, isContentVi, setLocale } = useI18n()
 const {
-  nodesTree, nodesById, canvasNodeId, draggedNodeId, dragPointer, dropTarget, autoEditNodeId,
-  resizingNodeId, activeTextId, visualSaving, runVisualChange,
-  canMoveNode, moveNode, moveNodeOrder, saveNodeText, saveNodeAttrs, deleteNode,
-  inspectorDraft, workspacePanel,
+  editMode, nodesTree, nodesById, canvasNodeId, draggedNodeId, dropTarget, autoEditNodeId,
+  resizingNodeId, gridResizePreview, activeTextId, visualSaving, runVisualChange,
+  canMoveNode, canJoinRow, moveNodeOrder, pairWithNextInRow, extractFromRow, saveNodeText, saveNodeAttrs, deleteNode,
+  inspectorDraft, flushInspectorSave, workspacePanel, registerActiveTextSaver, flushActiveTextSave,
 } = useNodes()
 
 const { canvasWidth, deviceAttrs, saveDeviceAttrs } = useCanvasLayout()
 const shell = useTemplateRef<HTMLElement>('shell')
-const { resizePreview, startResize, previewResize, finishResize, cancelResize, resizeWithKeys } =
+const { resizePreview, resizeHud, startResize, previewResize, finishResize, cancelResize, resizeWithKeys } =
   useNodeResize(
     () => ({ ...props.node, attrs: deviceAttrs(props.node.attrs, props.node.tag === 'grid') }),
     shell,
@@ -44,7 +46,7 @@ const effectiveAttrs = computed(() => resizePreview.value ??
 const attachedIcon = computed(() => getNodeIcon(effectiveAttrs.value.icon))
 const iconSize = computed(() => Math.min(128, Math.max(12, Number(effectiveAttrs.value.iconSize) || (props.node.tag === 'icon' ? 24 : 16))))
 const iconBindings = computed(() => ({
-  id: effectiveAttrs.value.icon === 'github' ? 'github' as const : undefined,
+  id: nodeIconId(effectiveAttrs.value.icon),
   style: { width: `${iconSize.value}px`, height: `${iconSize.value}px`, color: effectiveAttrs.value.iconColor },
   class: 'shrink-0',
   'aria-hidden': true,
@@ -55,6 +57,19 @@ const hasLayout = computed(() => {
   return inGrid.value || !!(attrs.blockWidth || attrs.minHeight || attrs.blockTop)
 })
 const gridColumns = computed(() => Math.min(12, Math.max(1, Math.round(Number(effectiveAttrs.value.cols)) || 1)))
+const gridTemplateStyle = computed<CSSProperties>(() => {
+  const cols = gridColumns.value
+  const previewWidths = gridResizePreview.value?.id === props.node.id ? gridResizePreview.value.colWidths : undefined
+  const rawWidths = previewWidths ?? effectiveAttrs.value.colWidths
+  const customTemplate = cols > 1 && Array.isArray(rawWidths) && rawWidths.length === cols
+    ? rawWidths.map((w) => `minmax(0, ${Math.max(5, Number(w) || 1)}fr)`).join(' ')
+    : undefined
+  return {
+    ...containerStyle.value,
+    '--layout-columns': cols,
+    gridTemplateColumns: customTemplate,
+  }
+})
 const shellStyle = computed<CSSProperties>(() => {
   const attrs = effectiveAttrs.value
   return {
@@ -63,27 +78,37 @@ const shellStyle = computed<CSSProperties>(() => {
     minHeight: attrs.minHeight ? `${Math.max(0, Number(attrs.minHeight))}px` : undefined,
     marginTop: attrs.blockTop ? `${Number(attrs.blockTop)}px` : undefined,
     alignSelf: attrs.minHeight && inGrid.value ? 'start' : undefined,
-    width: !inGrid.value && attrs.blockWidth ? `${Math.min(100, Math.max(0, Number(attrs.blockWidth)))}%` : undefined,
-    marginLeft: !inGrid.value && attrs.blockOffset ? `${Math.min(100, Math.max(0, Number(attrs.blockOffset)))}%` : undefined,
+    width: attrs.blockWidth ? `${Math.min(100, Math.max(0, Number(attrs.blockWidth)))}%` : undefined,
+    marginLeft: attrs.blockOffset ? `${Math.min(100, Math.max(0, Number(attrs.blockOffset)))}%` : undefined,
   }
 })
 
-function selectNode(event: MouseEvent) {
+async function selectNode(event: MouseEvent) {
   if (!editMode.value) return
   event.stopPropagation()
-  if (editingText.value || layoutLocked.value) return
+  if (editingText.value) return
   event.preventDefault()
+  // Another block is being edited inline: auto-save it first instead of freezing the editor.
+  if (activeTextId.value && !(await flushActiveTextSave())) return
+  if (layoutLocked.value) return
+  if (canvasNodeId.value !== props.node.id) {
+    void flushInspectorSave()
+  }
   canvasNodeId.value = props.node.id
   shell.value?.focus({ preventScroll: true })
 }
 
 function selectWithKeyboard(event: KeyboardEvent) {
   if (!editMode.value || layoutLocked.value || event.target !== shell.value) return
+  if (canvasNodeId.value !== props.node.id) {
+    void flushInspectorSave()
+  }
   canvasNodeId.value = props.node.id
 }
 
 function selectParent() {
   if (!parent.value) return
+  void flushInspectorSave()
   canvasNodeId.value = parent.value.id
   shell.value?.parentElement?.closest<HTMLElement>('[data-node-id]')?.focus({ preventScroll: true })
 }
@@ -94,6 +119,7 @@ function showSettings() {
 
 async function removeSelectedNode() {
   if (layoutLocked.value || draggedNodeId.value) return
+  if (!(await flushInspectorSave())) return
   const hasChildren = props.node.children.length > 0
   const prompt = isVi.value
     ? hasChildren ? 'Xóa khối này và toàn bộ nội dung bên trong?' : 'Xóa khối này?'
@@ -101,7 +127,7 @@ async function removeSelectedNode() {
   if (window.confirm(prompt)) await runVisualChange(() => deleteNode(props.node.id))
 }
 const rawContent = computed(() => {
-  if (isVi.value) {
+  if (isContentVi.value) {
     return props.node.contentVi || props.node.contentEn || ''
   }
   return props.node.contentEn || props.node.contentVi || ''
@@ -111,62 +137,46 @@ const safeHtml = computed(() => sanitizeRichHtml(rawContent.value))
 const inlineTags = ['heading', 'text', 'list', 'badge', 'metric', 'link-button']
 const canEditText = computed(() => inlineTags.includes(props.node.tag))
 const editingText = computed(() => editMode.value && activeTextId.value === props.node.id)
-const layoutLocked = computed(() => visualSaving.value || !!activeTextId.value || !!resizingNodeId.value || !!inspectorDraft.value)
+const layoutLocked = computed(() => visualSaving.value || !!activeTextId.value || !!resizingNodeId.value)
 const textElement = useTemplateRef<HTMLElement>('inlineText')
 const startHtml = ref('')
-const drafts: Partial<Record<Locale, string>> = {}
+const drafts = reactive<Partial<Record<Locale, string>>>({})
 
 function translation(language: Locale) {
   return language === 'vi' ? props.node.contentVi : props.node.contentEn
 }
 
+function hasPlainText(html: string): boolean {
+  return html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim().length > 0
+}
+
+const emptyLangs = computed(() => ({
+  vi: !hasPlainText(drafts.vi !== undefined ? drafts.vi : props.node.contentVi),
+  en: !hasPlainText(drafts.en !== undefined ? drafts.en : props.node.contentEn),
+}))
+
 const inlineHtml = computed(() => {
   if (editingText.value) return startHtml.value
-  if (editMode.value) return sanitizeRichHtml(translation(locale.value))
+  if (editMode.value) return sanitizeRichHtml(translation(contentLocale.value))
   return safeHtml.value
 })
 
-const inlineKey = computed(() => editingText.value ? locale.value : 'preview')
+const inlineKey = computed(() => editingText.value ? contentLocale.value : 'preview')
 
 const inlineAttrs = computed(() => editMode.value ? {
   contenteditable: editingText.value && !visualSaving.value,
   tabindex: 0,
   role: editingText.value ? 'textbox' : undefined,
-  'aria-label': isVi.value ? 'Sửa nội dung tiếng Việt' : 'Edit English content',
+  'aria-label': isContentVi.value ? 'Sửa nội dung tiếng Việt' : 'Edit English content',
   'aria-multiline': editingText.value ? ['text', 'list'].includes(props.node.tag) : undefined,
-  'data-placeholder': isVi.value ? 'Bấm để nhập nội dung tiếng Việt' : 'Click to enter English text',
+  'data-placeholder': isContentVi.value ? 'Bấm để nhập nội dung tiếng Việt' : 'Click to enter English text',
 } : {})
 
 function rememberText(language: Locale) {
   if (textElement.value) drafts[language] = textElement.value.innerHTML
 }
 
-watch(locale, (language, previous) => {
-  if (!editingText.value) return
-  rememberText(previous)
-  startHtml.value = sanitizeRichHtml(drafts[language] ?? translation(language))
-}, { flush: 'sync' })
-
-function closeTextEditor(restoreFocus = false) {
-  if (activeTextId.value !== props.node.id) return
-  activeTextId.value = null
-  delete drafts.vi
-  delete drafts.en
-  if (restoreFocus) void nextTick(() => shell.value?.focus({ preventScroll: true }))
-}
-
-watch(editMode, (enabled) => { if (!enabled) closeTextEditor() })
-onBeforeUnmount(closeTextEditor)
-
-async function startTextEditor(event?: Event) {
-  if (!editMode.value || editingText.value) return
-  event?.stopPropagation()
-  event?.preventDefault()
-  if (layoutLocked.value) return
-  canvasNodeId.value = props.node.id
-  startHtml.value = sanitizeRichHtml(translation(locale.value))
-  activeTextId.value = props.node.id
-  await nextTick()
+function focusInlineEnd() {
   const element = textElement.value
   if (!element) return
   element.focus()
@@ -179,15 +189,26 @@ async function startTextEditor(event?: Event) {
   selection.addRange(caret)
 }
 
-watch(autoEditNodeId, (id) => {
-  if (id !== props.node.id) return
-  autoEditNodeId.value = null
-  void startTextEditor()
-}, { immediate: true, flush: 'post' })
+watch(contentLocale, async (language, previous) => {
+  if (!editingText.value) return
+  rememberText(previous)
+  startHtml.value = sanitizeRichHtml(drafts[language] ?? translation(language))
+  await nextTick()
+  focusInlineEnd()
+}, { flush: 'sync' })
 
-async function saveText() {
-  if (!editingText.value || visualSaving.value) return
-  rememberText(locale.value)
+function closeTextEditor(restoreFocus = false) {
+  if (activeTextId.value !== props.node.id) return
+  activeTextId.value = null
+  delete drafts.vi
+  delete drafts.en
+  if (restoreFocus) void nextTick(() => shell.value?.focus({ preventScroll: true }))
+}
+
+/** Saves any edited inline text and leaves text-editing mode. Resolves false when saving failed. */
+async function persistText(restoreFocus = false): Promise<boolean> {
+  if (activeTextId.value !== props.node.id) return true
+  rememberText(contentLocale.value)
   const changes: Partial<Pick<ContentNode, 'contentVi' | 'contentEn'>> = {}
   for (const language of ['vi', 'en'] as const) {
     const draft = drafts[language]
@@ -197,9 +218,107 @@ async function saveText() {
       changes[language === 'vi' ? 'contentVi' : 'contentEn'] = html
     }
   }
-  if (!Object.keys(changes).length || await runVisualChange(() => saveNodeText(props.node.id, changes))) {
-    closeTextEditor(true)
+  if (!Object.keys(changes).length) {
+    closeTextEditor(restoreFocus)
+    return true
   }
+  for (let waited = 0; visualSaving.value && waited < 100; waited++) {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  }
+  const saved = !visualSaving.value && await runVisualChange(() => saveNodeText(props.node.id, changes))
+  // Never leave the editor locked when the page leaves edit mode, even if the save failed.
+  if (saved || !editMode.value) closeTextEditor(saved && restoreFocus)
+  return saved
+}
+
+watch(() => activeTextId.value === props.node.id, (active) => {
+  registerActiveTextSaver(props.node.id, active ? () => persistText() : null)
+  if (active) document.addEventListener('pointerdown', onOutsidePointerDown, true)
+  else document.removeEventListener('pointerdown', onOutsidePointerDown, true)
+}, { immediate: true, flush: 'sync' })
+
+// Clicking anywhere outside the block being edited saves the text instead of freezing the editor.
+function onOutsidePointerDown(event: PointerEvent) {
+  if (event.target instanceof Node && shell.value?.contains(event.target)) return
+  void flushActiveTextSave()
+}
+
+const toolsInsideTop = ref(false)
+function updateToolsPlacement() {
+  if (!selected.value || !shell.value) {
+    toolsInsideTop.value = false
+    return
+  }
+  toolsInsideTop.value = shell.value.getBoundingClientRect().top < 120
+}
+
+watch(selected, (isSelected) => {
+  if (isSelected) {
+    void nextTick(updateToolsPlacement)
+    window.addEventListener('scroll', updateToolsPlacement, { passive: true })
+    window.addEventListener('resize', updateToolsPlacement, { passive: true })
+  } else {
+    toolsInsideTop.value = false
+    window.removeEventListener('scroll', updateToolsPlacement)
+    window.removeEventListener('resize', updateToolsPlacement)
+  }
+})
+
+watch(editMode, (enabled) => { if (!enabled && activeTextId.value === props.node.id) void flushActiveTextSave() }, { flush: 'sync' })
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onOutsidePointerDown, true)
+  window.removeEventListener('scroll', updateToolsPlacement)
+  window.removeEventListener('resize', updateToolsPlacement)
+  registerActiveTextSaver(props.node.id, null)
+  closeTextEditor()
+})
+
+let startingText = false
+
+async function startTextEditor(event?: Event) {
+  if (!editMode.value || editingText.value || startingText) return
+  event?.stopPropagation()
+  event?.preventDefault()
+  if (layoutLocked.value) return
+  startingText = true
+  try {
+    if (!(await flushInspectorSave())) return
+    canvasNodeId.value = props.node.id
+    startHtml.value = sanitizeRichHtml(translation(contentLocale.value))
+    activeTextId.value = props.node.id
+    await nextTick()
+    focusInlineEnd()
+  } finally {
+    startingText = false
+  }
+}
+
+let textPointerStart: { x: number; y: number } | null = null
+
+function rememberTextPointer(event: PointerEvent) {
+  textPointerStart = { x: event.clientX, y: event.clientY }
+}
+
+// A block that is already selected starts editing on a single plain click on its text.
+function onTextClick(event: MouseEvent) {
+  if (!editMode.value || editingText.value || !selected.value || !canEditText.value || layoutLocked.value) return
+  const start = textPointerStart
+  textPointerStart = null
+  if (event.button !== 0 || event.detail === 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+  if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+  void startTextEditor(event)
+}
+
+watch(autoEditNodeId, (id) => {
+  if (id !== props.node.id) return
+  autoEditNodeId.value = null
+  void startTextEditor()
+}, { immediate: true, flush: 'post' })
+
+async function saveText() {
+  if (!editingText.value || visualSaving.value) return
+  await flushActiveTextSave()
+  if (activeTextId.value === null) void nextTick(() => shell.value?.focus({ preventScroll: true }))
 }
 
 function handleTextKey(event: KeyboardEvent) {
@@ -227,124 +346,59 @@ function pasteText(event: ClipboardEvent) {
   const text = event.clipboardData?.getData('text/plain') ?? ''
   const multiline = ['text', 'list'].includes(props.node.tag)
   document.execCommand('insertText', false, multiline ? text : text.replace(/[\r\n]+/g, ' '))
+  rememberText(contentLocale.value)
 }
 
-const textEvents = { dblclick: startTextEditor, keydown: handleTextKey, paste: pasteText }
+const textEvents = {
+  pointerdown: rememberTextPointer,
+  click: onTextClick,
+  dblclick: startTextEditor,
+  keydown: handleTextKey,
+  paste: pasteText,
+  input: () => rememberText(contentLocale.value),
+}
 const siblings = computed(() => parent.value?.children ?? nodesTree.value)
 const siblingIndex = computed(() => siblings.value.findIndex((node) => node.id === props.node.id))
+const prevSibling = computed(() => siblingIndex.value > 0 ? siblings.value[siblingIndex.value - 1] : undefined)
 const nextSibling = computed(() => siblings.value[siblingIndex.value + 1])
+const isHorizontalParent = computed(() => {
+  if (!parent.value) return false
+  if (parent.value.tag === 'badge-group') return true
+  if (parent.value.tag === 'grid') return (deviceAttrs(parent.value.attrs, true).cols ?? 2) > 1
+  if (['card', 'section'].includes(parent.value.tag)) {
+    return deviceAttrs(parent.value.attrs, false).stackDirection === 'row'
+  }
+  return false
+})
+const pairDirection = computed<'next' | 'prev' | null>(() => {
+  if (isHorizontalParent.value || props.node.tag === 'section') return null
+  if (nextSibling.value && canJoinRow(props.node.id, nextSibling.value.id)) return 'next'
+  if (prevSibling.value && canJoinRow(props.node.id, prevSibling.value.id)) return 'prev'
+  return null
+})
+const pairButtonLabel = computed(() => {
+  if (pairDirection.value === 'prev') {
+    return isVi.value ? 'Ghép cùng hàng với khối trên' : 'Put on same row with block above'
+  }
+  return isVi.value ? 'Ghép cùng hàng với khối dưới' : 'Put on same row with block below'
+})
 const dropEdge = computed(() => dropTarget.value?.id === props.node.id ? dropTarget.value.edge : undefined)
+const dropPlacement = computed(() => dropTarget.value?.id === props.node.id ? dropTarget.value.placement : undefined)
 const acceptsInside = computed(() => canContainBlocks.value && draggedNodeId.value &&
   canMoveNode(draggedNodeId.value, props.node.id, 'inside'))
 
-let moveGesture: { pointer: number; handle: HTMLElement; x: number; y: number } | null = null
-
-function startMove(event: PointerEvent, fromHandle = false) {
-  if (event.button !== 0 || !event.isPrimary || !selected.value || layoutLocked.value || moveGesture) return
-  const handle = event.currentTarget as HTMLElement
-  if (fromHandle) {
-    event.preventDefault()
-    handle.setPointerCapture(event.pointerId)
-  } else {
-    const target = event.target
-    if (event.pointerType === 'touch' || !(target instanceof Element) ||
-      target.closest('[data-node-id]') !== handle ||
-      target.closest('[data-editor-control], button, input, select, textarea, [contenteditable="true"]')) return
-  }
-  moveGesture = { pointer: event.pointerId, handle, x: event.clientX, y: event.clientY }
-  window.addEventListener('pointermove', updateMove)
-  window.addEventListener('pointerup', finishMove)
-  window.addEventListener('pointercancel', cancelPointerMove)
-  window.addEventListener('blur', cancelMove)
-  handle.addEventListener('lostpointercapture', cancelPointerMove)
-}
-
-function dropPlacement(id: string, fraction: number) {
-  let before = fraction < 0.5
-  const position = siblings.value.findIndex((node) => node.id === id)
-  const source = siblingIndex.value
-  if (position >= 0 && source >= 0) {
-    if (position === source + 1 || position === source - 1 || (fraction > 0.25 && fraction < 0.75)) {
-      before = position < source
-    }
-  }
-  return before ? 'before' as const : 'after' as const
-}
-
-function updateMove(event: PointerEvent) {
-  if (moveGesture?.pointer !== event.pointerId) return
-  if (!draggedNodeId.value) {
-    if (Math.hypot(event.clientX - moveGesture.x, event.clientY - moveGesture.y) < 5) return
-    if (event.type === 'pointermove' && !moveGesture.handle.hasPointerCapture(event.pointerId)) {
-      moveGesture.handle.setPointerCapture(event.pointerId)
-    }
-  }
-  draggedNodeId.value = props.node.id
-  dragPointer.value = { x: event.clientX, y: event.clientY }
-  dropTarget.value = null
-  let hit = document.elementFromPoint(event.clientX, event.clientY)
-  const inside = hit?.closest<HTMLElement>('[data-drop-inside]')?.dataset.dropInside
-  if (inside && canMoveNode(props.node.id, inside, 'inside')) {
-    dropTarget.value = { id: inside, placement: 'inside', edge: 'inside' }
-    return
-  }
-  while (hit) {
-    const target = hit.closest<HTMLElement>('[data-node-id]')
-    const id = target?.dataset.nodeId
-    if (!target || !id) return
-    const bounds = target.getBoundingClientRect()
-    const style = target.parentElement ? getComputedStyle(target.parentElement) : null
-    const horizontal = (style?.display === 'flex' && style.flexDirection === 'row') ||
-      (style?.display === 'grid' && style.gridTemplateColumns.split(' ').length > 1)
-    const fraction = horizontal
-      ? (event.clientX - bounds.left) / Math.max(bounds.width, 1)
-      : (event.clientY - bounds.top) / Math.max(bounds.height, 1)
-    const placement = dropPlacement(id, fraction)
-    if (canMoveNode(props.node.id, id, placement)) {
-      const before = placement === 'before'
-      dropTarget.value = { id, placement, edge: horizontal ? (before ? 'left' : 'right') : (before ? 'top' : 'bottom') }
-      return
-    }
-    if (canMoveNode(props.node.id, id, 'inside')) {
-      dropTarget.value = { id, placement: 'inside', edge: 'inside' }
-      return
-    }
-    hit = target.parentElement
-  }
-}
-
-function cancelPointerMove(event: PointerEvent) {
-  if (moveGesture?.pointer === event.pointerId) cancelMove()
-}
-
-function cancelMove() {
-  if (!moveGesture) return
-  const { handle, pointer } = moveGesture
-  moveGesture = null
-  draggedNodeId.value = null
-  dragPointer.value = null
-  dropTarget.value = null
-  window.removeEventListener('pointermove', updateMove)
-  window.removeEventListener('pointerup', finishMove)
-  window.removeEventListener('pointercancel', cancelPointerMove)
-  window.removeEventListener('blur', cancelMove)
-  handle.removeEventListener('lostpointercapture', cancelPointerMove)
-  if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer)
-}
-
-async function finishMove(event: PointerEvent) {
-  if (moveGesture?.pointer !== event.pointerId) return
-  updateMove(event)
-  const target = dropTarget.value
-  cancelMove()
-  if (target) await runVisualChange(() => moveNode(props.node.id, target.id, target.placement))
-}
-
-onBeforeUnmount(cancelMove)
+const { startMove, cancelMove, isDraggingGesture } = useNodeDrag({
+  getNode: () => props.node,
+  selected,
+  layoutLocked,
+  siblings,
+  siblingIndex,
+  onBeforeDrag: () => { void flushInspectorSave() },
+})
 
 function cancelNodeAction(event: KeyboardEvent) {
   if (!selected.value || visualSaving.value) return
-  if (moveGesture || resizingNodeId.value === props.node.id) {
+  if (isDraggingGesture() || resizingNodeId.value === props.node.id) {
     event.stopPropagation()
     cancelMove()
     cancelResize()
@@ -378,6 +432,14 @@ const roundedClass = computed(() => {
   if (r === '3xl') return 'rounded-3xl'
   if (r === 'full') return 'rounded-full'
   return 'rounded-lg'
+})
+
+const shadowClass = computed(() => {
+  const s = effectiveAttrs.value?.shadow
+  if (s === 'sm') return 'shadow-sm'
+  if (s === 'md') return 'shadow-md'
+  if (s === 'lg') return 'shadow-lg'
+  return ''
 })
 
 const fontSizeClass = computed(() => {
@@ -422,12 +484,14 @@ const stackStyle = computed<CSSProperties>(() => ({
   flexDirection: effectiveAttrs.value.stackDirection || 'column',
   flexWrap: effectiveAttrs.value.stackWrap ? 'wrap' : undefined,
   justifyContent: effectiveAttrs.value.stackJustify,
+  alignItems: effectiveAttrs.value.stackDirection === 'row' ? 'flex-start' : undefined,
   gap: effectiveAttrs.value.gap ? `${Math.min(24, Math.max(0, Number(effectiveAttrs.value.gap))) * 4}px` : undefined,
 }))
 
 const safeLink = computed(() => {
   try {
     const value = effectiveAttrs.value.href?.trim() || '#'
+    if (value.startsWith('//')) return '#'
     const url = new URL(value, 'https://portfolio.invalid/')
     return ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) ? value : '#'
   } catch {
@@ -446,6 +510,12 @@ const containerStyle = computed(() => {
   if (effectiveAttrs.value?.borderColor) {
     style.borderColor = String(effectiveAttrs.value.borderColor)
   }
+  if (effectiveAttrs.value?.borderWidth) {
+    style.borderWidth = `${effectiveAttrs.value.borderWidth}px`
+  }
+  if (effectiveAttrs.value?.borderStyle) {
+    style.borderStyle = String(effectiveAttrs.value.borderStyle)
+  }
   return style
 })
 
@@ -456,42 +526,6 @@ const headingTag = computed(() => {
   }
   return 'h2'
 })
-
-// Contact form state (for contact-form tag)
-const contactForm = reactive({
-  name: '',
-  email: '',
-  subject: '',
-  message: '',
-})
-const contactSending = ref(false)
-const contactStatus = ref<'idle' | 'sent' | 'error'>('idle')
-const contactError = ref('')
-
-async function submitContactForm() {
-  if (!contactForm.name.trim() || !contactForm.email.trim() || !contactForm.message.trim()) return
-  contactSending.value = true
-  contactStatus.value = 'idle'
-  contactError.value = ''
-  try {
-    await portfolioApi.submitContact({
-      name: contactForm.name.trim(),
-      email: contactForm.email.trim(),
-      subject: contactForm.subject.trim() || 'Portfolio Contact',
-      message: contactForm.message.trim(),
-    })
-    contactStatus.value = 'sent'
-    contactForm.name = ''
-    contactForm.email = ''
-    contactForm.subject = ''
-    contactForm.message = ''
-  } catch (err) {
-    contactStatus.value = 'error'
-    contactError.value = err instanceof Error ? err.message : 'Failed to send'
-  } finally {
-    contactSending.value = false
-  }
-}
 </script>
 
 <template>
@@ -519,18 +553,22 @@ async function submitContactForm() {
   >
     <div
       v-if="selected"
-      class="node-tools no-print absolute right-0 bottom-full z-20 mb-1 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-xs text-slate-700 shadow-sm"
+      class="node-tools no-print absolute right-0 z-30 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-xs text-slate-700 shadow-md"
+      :class="toolsInsideTop ? 'top-1.5 right-1.5' : 'bottom-full mb-1'"
       data-editor-control
       @click.stop
     >
-      <template v-if="editingText">
-        <button type="button" class="rounded-md bg-emerald-700 px-2 py-1 font-semibold text-white disabled:opacity-50" :disabled="visualSaving" @click="saveText">
-          {{ visualSaving ? (isVi ? 'Đang lưu…' : 'Saving…') : (isVi ? 'Lưu' : 'Save') }}
-        </button>
-        <button type="button" class="rounded-md px-2 py-1 hover:bg-slate-100" :disabled="visualSaving" @click="closeTextEditor(true)">
-          {{ isVi ? 'Hủy' : 'Cancel' }}
-        </button>
-      </template>
+      <InlineTextToolbar
+        v-if="editingText"
+        :text-element="textElement"
+        :node-tag="node.tag"
+        :saving="visualSaving"
+        :empty-langs="emptyLangs"
+        @save="saveText"
+        @cancel="closeTextEditor(true)"
+        @input="rememberText(contentLocale)"
+        @switch-locale="setLocale($event)"
+      />
       <template v-else>
         <button
           type="button"
@@ -542,11 +580,49 @@ async function submitContactForm() {
         >
           <GripVertical class="size-3.5" />
         </button>
-        <button type="button" class="node-tool" :disabled="layoutLocked || siblingIndex <= 0" :aria-label="isVi ? 'Đưa ra trước' : 'Move earlier'" :title="isVi ? 'Đưa ra trước' : 'Move earlier'" @click="runVisualChange(() => moveNodeOrder(node, -1))">
-          <ArrowUp class="size-3.5" />
+        <button
+          type="button"
+          class="node-tool"
+          :disabled="layoutLocked || siblingIndex <= 0"
+          :aria-label="isHorizontalParent ? (isVi ? 'Sang trái' : 'Move left') : (isVi ? 'Đưa lên trên' : 'Move up')"
+          :title="isHorizontalParent ? (isVi ? 'Sang trái' : 'Move left') : (isVi ? 'Đưa lên trên' : 'Move up')"
+          @click="runVisualChange(() => moveNodeOrder(node, -1))"
+        >
+          <ArrowLeft v-if="isHorizontalParent" class="size-3.5" />
+          <ArrowUp v-else class="size-3.5" />
         </button>
-        <button type="button" class="node-tool" :disabled="layoutLocked || siblingIndex >= siblings.length - 1" :aria-label="isVi ? 'Đưa ra sau' : 'Move later'" :title="isVi ? 'Đưa ra sau' : 'Move later'" @click="runVisualChange(() => moveNodeOrder(node, 1))">
-          <ArrowDown class="size-3.5" />
+        <button
+          type="button"
+          class="node-tool"
+          :disabled="layoutLocked || siblingIndex >= siblings.length - 1"
+          :aria-label="isHorizontalParent ? (isVi ? 'Sang phải' : 'Move right') : (isVi ? 'Đưa xuống dưới' : 'Move down')"
+          :title="isHorizontalParent ? (isVi ? 'Sang phải' : 'Move right') : (isVi ? 'Đưa xuống dưới' : 'Move down')"
+          @click="runVisualChange(() => moveNodeOrder(node, 1))"
+        >
+          <ArrowRight v-if="isHorizontalParent" class="size-3.5" />
+          <ArrowDown v-else class="size-3.5" />
+        </button>
+        <button
+          v-if="pairDirection"
+          type="button"
+          class="node-tool text-blue-700"
+          :disabled="layoutLocked"
+          :aria-label="pairButtonLabel"
+          :title="pairButtonLabel"
+          @click="pairWithNextInRow(node.id)"
+        >
+          <Columns2 class="size-3.5" />
+        </button>
+        <button
+          v-if="inGrid"
+          type="button"
+          class="node-tool text-blue-700"
+          :disabled="layoutLocked"
+          :aria-label="isVi ? 'Tách ra hàng riêng' : 'Move to its own row'"
+          :title="isVi ? 'Tách ra hàng riêng' : 'Move to its own row'"
+          @click="extractFromRow(node.id)"
+        >
+          <Rows2 class="size-3.5" />
         </button>
         <button v-if="canEditText" type="button" class="node-tool" :disabled="layoutLocked" :aria-label="isVi ? 'Sửa chữ' : 'Edit text'" :title="isVi ? 'Sửa chữ' : 'Edit text'" @click="startTextEditor">
           <Pencil class="size-3.5" />
@@ -586,9 +662,15 @@ async function submitContactForm() {
         @pointermove="previewResize"
         @pointerup="finishResize"
         @pointercancel="cancelResize"
-        @lostpointercapture="cancelResize"
         @keydown="resizeWithKeys($event, edge)"
       />
+      <span
+        v-if="resizeHud"
+        class="no-print pointer-events-none absolute left-1/2 -bottom-7 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900/90 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-white shadow-md"
+        aria-hidden="true"
+      >
+        {{ resizeHud }}
+      </span>
       <div v-if="!draggedNodeId && !resizingNodeId" class="node-add no-print">
         <NodeInsertMenu v-if="canContainBlocks && (node.tag !== 'card' || node.children.length)" :parent-id="node.id" :parent-tag="node.tag" :label="isVi ? 'Thêm khối vào đây' : 'Add block inside'" />
         <NodeInsertMenu v-if="siblingIndex === 0" :parent-id="node.parentId" :parent-tag="parent?.tag" :before-id="node.id" :label="isVi ? 'Chèn trước' : 'Insert before'" />
@@ -596,21 +678,40 @@ async function submitContactForm() {
       </div>
     </template>
     <div
+      v-if="dropEdge === 'left' || dropEdge === 'right'"
+      class="drop-side-zone no-print"
+      :data-edge="dropEdge"
+      aria-hidden="true"
+    />
+    <div
       v-if="dropEdge"
       class="drop-indicator no-print"
       :data-edge="dropEdge"
+      :data-placement="dropPlacement || undefined"
       aria-hidden="true"
     >
       <span v-if="dropEdge !== 'inside'" class="drop-indicator-pill">
-        {{ dropTarget?.placement === 'before' ? (isVi ? 'Chèn trước' : 'Insert before') : (isVi ? 'Chèn sau' : 'Insert after') }}
+        {{
+          dropTarget?.placement === 'row-before'
+            ? (isVi ? '← Cùng hàng (trái)' : '← Same row (left)')
+            : dropTarget?.placement === 'row-after'
+              ? (isVi ? 'Cùng hàng (phải) →' : 'Same row (right) →')
+              : dropEdge === 'left'
+                ? (isVi ? '← Chèn bên trái' : '← Insert left')
+                : dropEdge === 'right'
+                  ? (isVi ? 'Chèn bên phải →' : 'Insert right →')
+                  : dropTarget?.placement === 'before'
+                    ? (isVi ? '↑ Chèn phía trên' : '↑ Insert above')
+                    : (isVi ? '↓ Chèn phía dưới' : '↓ Insert below')
+        }}
       </span>
     </div>
     <div
       v-if="editMode && acceptsInside"
       class="no-print absolute right-2 top-3 z-20 rounded-md border border-dashed px-2.5 py-1 text-xs font-semibold transition-all"
       :class="dropEdge === 'inside'
-        ? 'scale-105 border-emerald-700 bg-emerald-600 text-white shadow-md'
-        : 'border-emerald-500 bg-emerald-50/95 text-emerald-800'"
+        ? 'scale-105 border-blue-700 bg-blue-600 text-white shadow-md'
+        : 'border-blue-500 bg-blue-50/95 text-blue-800'"
       :data-drop-inside="node.id"
     >
       {{ isVi ? 'Thả vào đây' : 'Drop inside' }}
@@ -634,7 +735,7 @@ async function submitContactForm() {
       v-else-if="node.tag === 'grid'"
       class="node-grid relative grid"
       :class="[gridGapClass, editMode && !node.children.length ? 'min-h-12' : '']"
-      :style="{ ...containerStyle, '--layout-columns': gridColumns }"
+      :style="gridTemplateStyle"
     >
       <NodeRenderer v-for="child in node.children" :key="child.id" :node="child" />
     </div>
@@ -642,10 +743,11 @@ async function submitContactForm() {
     <!-- CARD -->
     <div
       v-else-if="node.tag === 'card'"
-      class="node-card relative border transition-colors"
+      class="node-card relative border transition-all"
       :class="[
         paddingClass,
         roundedClass,
+        shadowClass,
         !effectiveAttrs?.bgColor ? 'bg-white' : '',
         !effectiveAttrs?.borderColor ? 'border-zinc-200' : '',
       ]"
@@ -718,8 +820,10 @@ async function submitContactForm() {
     <!-- BADGE -->
     <span
       v-else-if="node.tag === 'badge'"
-      class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-medium"
+      class="inline-flex max-w-full min-w-0 items-center gap-1.5 border px-2 py-0.5 text-xs font-medium"
       :class="[
+        effectiveAttrs?.rounded ? roundedClass : 'rounded',
+        shadowClass,
         effectiveAttrs?.mono ? 'font-mono' : '',
         !effectiveAttrs?.bgColor ? 'bg-zinc-50' : '',
         !effectiveAttrs?.textColor ? 'text-zinc-700' : '',
@@ -729,11 +833,11 @@ async function submitContactForm() {
     >
       <span
         v-if="effectiveAttrs?.dotColor"
-        class="h-1.5 w-1.5 rounded-full"
+        class="h-1.5 w-1.5 shrink-0 rounded-full"
         :style="{ backgroundColor: String(effectiveAttrs.dotColor) }"
       />
       <component v-if="attachedIcon" :is="attachedIcon.component" v-bind="iconBindings" />
-      <span :key="inlineKey" ref="inlineText" v-bind="inlineAttrs" v-on="textEvents" v-html="inlineHtml" />
+      <span :key="inlineKey" ref="inlineText" class="min-w-0 break-words [overflow-wrap:anywhere]" v-bind="inlineAttrs" v-on="textEvents" v-html="inlineHtml" />
     </span>
 
     <div v-else-if="node.tag === 'icon'" class="relative" :class="alignClass" :style="containerStyle">
@@ -748,7 +852,7 @@ async function submitContactForm() {
     >
       <div
         class="font-mono text-2xl font-bold tracking-tight"
-        :style="{ color: effectiveAttrs.valueColor || '#047857' }"
+        :style="{ color: effectiveAttrs.valueColor || 'var(--cv-primary, #1d4ed8)' }"
       >
         {{ effectiveAttrs?.value || '0' }}
       </div>
@@ -769,8 +873,10 @@ async function submitContactForm() {
       :href="safeLink"
       :target="effectiveAttrs?.target === '_blank' ? '_blank' : undefined"
       :rel="effectiveAttrs?.target === '_blank' ? 'noopener noreferrer' : undefined"
-      class="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold transition-colors hover:opacity-90"
+      class="inline-flex max-w-full min-w-0 items-center gap-1.5 border px-3 py-1.5 text-xs font-semibold transition-all hover:opacity-90"
       :class="[
+        effectiveAttrs?.rounded ? roundedClass : 'rounded',
+        shadowClass,
         !effectiveAttrs?.bgColor ? 'bg-zinc-900' : '',
         !effectiveAttrs?.textColor ? 'text-white' : '',
         !effectiveAttrs?.borderColor ? 'border-transparent' : '',
@@ -779,8 +885,8 @@ async function submitContactForm() {
       @click="editMode && $event.preventDefault()"
     >
       <component v-if="attachedIcon" :is="attachedIcon.component" v-bind="iconBindings" />
-      <ExternalLink v-else class="h-3.5 w-3.5" />
-      <span :key="inlineKey" ref="inlineText" v-bind="inlineAttrs" v-on="textEvents" v-html="inlineHtml" />
+      <ExternalLink v-else class="h-3.5 w-3.5 shrink-0" />
+      <span :key="inlineKey" ref="inlineText" class="min-w-0 break-words [overflow-wrap:anywhere]" v-bind="inlineAttrs" v-on="textEvents" v-html="inlineHtml" />
     </a>
 
     <!-- IMAGE -->
@@ -807,59 +913,8 @@ async function submitContactForm() {
       :style="{ borderColor: effectiveAttrs.borderColor || '#e2e8f0' }"
     />
 
-    <!-- CONTACT FORM -->
-    <form
-      v-else-if="node.tag === 'contact-form'"
-      class="mt-2 space-y-3"
-      @submit.prevent="!editMode && submitContactForm()"
-    >
-      <div class="grid gap-3 sm:grid-cols-2">
-        <input
-          v-model="contactForm.name"
-          type="text"
-          required
-          :placeholder="isVi ? 'Tên của bạn' : 'Your name'"
-          class="rounded-lg border border-zinc-200 bg-zinc-50/70 px-3.5 py-2 text-sm focus:border-emerald-600 focus:bg-white focus:outline-none"
-        />
-        <input
-          v-model="contactForm.email"
-          type="email"
-          required
-          placeholder="Email"
-          class="rounded-lg border border-zinc-200 bg-zinc-50/70 px-3.5 py-2 text-sm focus:border-emerald-600 focus:bg-white focus:outline-none"
-        />
-      </div>
-      <input
-        v-model="contactForm.subject"
-        type="text"
-        :placeholder="isVi ? 'Tiêu đề' : 'Subject'"
-        class="w-full rounded-lg border border-zinc-200 bg-zinc-50/70 px-3.5 py-2 text-sm focus:border-emerald-600 focus:bg-white focus:outline-none"
-      />
-      <textarea
-        v-model="contactForm.message"
-        rows="3"
-        required
-        :placeholder="isVi ? 'Nội dung tin nhắn...' : 'Your message...'"
-        class="w-full rounded-lg border border-zinc-200 bg-zinc-50/70 px-3.5 py-2 text-sm focus:border-emerald-600 focus:bg-white focus:outline-none"
-      />
-      <div class="flex flex-wrap items-center gap-3">
-        <button
-          type="submit"
-          :disabled="contactSending"
-          class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-          :style="{ backgroundColor: effectiveAttrs.accentColor || '#047857' }"
-        >
-          <Send class="h-4 w-4" />
-          <span>{{ contactSending ? (isVi ? 'Đang gửi...' : 'Sending...') : (isVi ? 'Gửi tin nhắn' : 'Send message') }}</span>
-        </button>
-        <span v-if="contactStatus === 'sent'" class="text-xs font-semibold text-emerald-600">
-          {{ isVi ? 'Đã gửi tin nhắn thành công!' : 'Message sent successfully!' }}
-        </span>
-        <span v-if="contactStatus === 'error'" class="text-xs font-semibold text-rose-600">
-          {{ contactError }}
-        </span>
-      </div>
-    </form>
+    <!-- CONTACT FORM (temporarily disabled) -->
+    <template v-else-if="node.tag === 'contact-form'" />
 
     <!-- FALLBACK CUSTOM TAG -->
     <div
@@ -876,6 +931,8 @@ async function submitContactForm() {
 <style scoped>
 .node-grid { grid-template-columns: repeat(var(--layout-columns), minmax(0, 1fr)); }
 .node-grid > [data-grid-item] {
+  min-width: 0;
+  overflow-wrap: anywhere;
   --effective-span: min(var(--node-grid-span, 1), var(--layout-columns));
   grid-column-end: span var(--effective-span);
 }
@@ -885,13 +942,13 @@ async function submitContactForm() {
 .node-shell > .node-card { height: 100%; }
 .node-shell[data-sized-height] { display: grid; }
 
-.visual-node { border-radius: 0.25rem; }
+.visual-node { border-radius: 0.375rem; transition: outline-color 120ms ease; }
 .visual-node:hover:not(:has(.visual-node:hover, [data-editor-control]:hover)) {
-  outline: 1px dashed #94a3b8;
+  outline: 1.5px solid rgba(37, 99, 235, 0.55);
   outline-offset: 2px;
 }
 .visual-node[data-selected] {
-  outline: 2px solid #059669;
+  outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
 .visual-node[data-selected]:not([data-editing]) {
@@ -901,10 +958,11 @@ async function submitContactForm() {
 .visual-node[data-hidden-block] { opacity: 0.5; }
 .visual-node[data-moving] {
   opacity: 0.4;
-  outline: 2px dashed #059669;
+  outline: 2px dashed #2563eb;
   outline-offset: 2px;
-  background-color: rgba(16, 185, 129, 0.06);
+  background-color: rgba(37, 99, 235, 0.06);
   cursor: grabbing;
+  pointer-events: none;
 }
 
 .node-add {
@@ -933,13 +991,15 @@ async function submitContactForm() {
   content: '';
   width: 0.625rem;
   height: 0.625rem;
-  border: 1px solid #059669;
+  border: 1px solid #2563eb;
   border-radius: 0.125rem;
   background: white;
 }
-.resize-handle:hover::before, .resize-handle:focus-visible::before { background: #059669; }
+.resize-handle:hover::before, .resize-handle:focus-visible::before { background: #2563eb; }
 .resize-handle[data-edge='w'], .resize-handle[data-edge='e'] { top: 50%; cursor: ew-resize; }
 .resize-handle[data-edge='w']::before, .resize-handle[data-edge='e']::before { height: 1rem; }
+.resize-handle[data-edge='s'] { left: 50%; top: 100%; transform: translate(-50%, -50%); cursor: ns-resize; }
+.resize-handle[data-edge='s']::before { width: 1rem; }
 .resize-handle[data-edge$='w'] { left: 0; transform: translate(-50%, -50%); }
 .resize-handle[data-edge$='e'] { right: 0; transform: translate(50%, -50%); }
 .resize-handle[data-edge^='n'] { top: 0; }
@@ -965,9 +1025,29 @@ async function submitContactForm() {
 
 [contenteditable='true'] {
   cursor: text;
-  outline: 2px solid #10b981;
+  outline: 2px solid #2563eb;
   outline-offset: 3px;
   border-radius: 0.25rem;
+}
+
+.drop-side-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: min(28%, 7.5rem);
+  pointer-events: none;
+  z-index: 38;
+  border-radius: 0.375rem;
+}
+.drop-side-zone[data-edge='left'] {
+  left: 0;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.2), rgba(37, 99, 235, 0.02));
+  border-right: 1.5px dashed rgba(37, 99, 235, 0.45);
+}
+.drop-side-zone[data-edge='right'] {
+  right: 0;
+  background: linear-gradient(270deg, rgba(37, 99, 235, 0.2), rgba(37, 99, 235, 0.02));
+  border-left: 1.5px dashed rgba(37, 99, 235, 0.45);
 }
 
 .drop-indicator {
@@ -979,10 +1059,10 @@ async function submitContactForm() {
 .drop-indicator[data-edge='bottom'] {
   left: -2px;
   right: -2px;
-  height: 3px;
+  height: 3.5px;
   border-radius: 9999px;
-  background: #059669;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+  background: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
 }
 .drop-indicator[data-edge='top'] { top: -2px; }
 .drop-indicator[data-edge='bottom'] { bottom: -2px; }
@@ -990,10 +1070,10 @@ async function submitContactForm() {
 .drop-indicator[data-edge='right'] {
   top: -2px;
   bottom: -2px;
-  width: 3px;
+  width: 3.5px;
   border-radius: 9999px;
-  background: #059669;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+  background: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
 }
 .drop-indicator[data-edge='left'] { left: -2px; }
 .drop-indicator[data-edge='right'] { right: -2px; }
@@ -1010,7 +1090,7 @@ async function submitContactForm() {
   width: 9px;
   height: 9px;
   border-radius: 9999px;
-  background: #059669;
+  background: #2563eb;
   border: 2px solid #fff;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
 }
@@ -1029,19 +1109,28 @@ async function submitContactForm() {
   transform: translate(-50%, -50%);
   white-space: nowrap;
   border-radius: 9999px;
-  background: #059669;
+  background: #2563eb;
   color: #fff;
-  padding: 1px 8px;
+  padding: 2px 8px;
   font-size: 10px;
   font-weight: 700;
   line-height: 1.4;
-  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.35);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+}
+.drop-indicator[data-edge='left'] .drop-indicator-pill {
+  left: 0.5rem;
+  transform: translateY(-50%);
+}
+.drop-indicator[data-edge='right'] .drop-indicator-pill {
+  left: auto;
+  right: 0.5rem;
+  transform: translateY(-50%);
 }
 .drop-indicator[data-edge='inside'] {
   inset: 0;
   border-radius: 0.5rem;
-  border: 2px dashed #059669;
-  background: rgba(16, 185, 129, 0.1);
+  border: 2px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.1);
 }
 
 @media (hover: none) {

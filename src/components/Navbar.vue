@@ -1,43 +1,93 @@
-<script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { FileText, Languages, Menu, X } from '@lucide/vue'
+﻿<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import { FileDown, Languages, LayoutDashboard, Loader2, Menu, Pencil, X } from '@lucide/vue'
+import { useAuth } from '@/composables/useAuth'
 import { useI18n } from '@/composables/useI18n'
-import { usePortfolio } from '@/composables/usePortfolio'
+import { useNodes } from '@/composables/useNodes'
+import { parsePageTheme, type PageOwner, type PageSummary } from '@/types/saas'
+import { exportElementToPdf } from '@/utils/pdfExporter'
 
-const emit = defineEmits<{
-  openCv: []
-}>()
+const props = withDefaults(
+  defineProps<{
+    page?: PageSummary | null
+    owner?: PageOwner | null
+    canEdit?: boolean
+  }>(),
+  {
+    page: null,
+    owner: null,
+    canEdit: false,
+  },
+)
 
 const { locale, toggleLocale, isVi } = useI18n()
-const { portfolio } = usePortfolio()
+const { user } = useAuth()
+const { nodesTree } = useNodes()
 const mobileOpen = ref(false)
-const activeSection = ref('about')
+const activeSection = ref('')
+const exportingPdf = ref(false)
 
-const hasExperiences = computed(() => portfolio.value.experiences.length > 0)
+const workspacePath = computed(() => (user.value?.username ? `/@${user.value.username}/edit` : '/'))
+const editPagePath = computed(() => {
+  if (!props.page) return workspacePath.value
+  const ownerHandle = props.owner?.username || user.value?.username
+  if (ownerHandle && user.value?.username && ownerHandle.toLowerCase() === user.value.username.toLowerCase()) {
+    return `/@${user.value.username}/${props.page.slug}/edit`
+  }
+  return `/editor/${props.page.id}`
+})
 
-const navLinks = computed(() => [
-  { id: 'about', href: '#about', label: { vi: 'Giới thiệu', en: 'About' } },
-  { id: 'skills', href: '#skills', label: { vi: 'Kỹ năng', en: 'Skills' } },
-  {
-    id: 'experience',
-    href: '#experience',
-    label: hasExperiences.value
-      ? { vi: 'Kinh nghiệm', en: 'Experience' }
-      : { vi: 'Học vấn', en: 'Education' },
-  },
-  { id: 'projects', href: '#projects', label: { vi: 'Dự án', en: 'Projects' } },
-  { id: 'contact', href: '#contact', label: { vi: 'Liên hệ', en: 'Contact' } },
-])
+const navLinks = computed(() =>
+  nodesTree.value
+    .filter((node) => node.tag === 'section' && typeof node.attrs?.anchor === 'string' && node.attrs.anchor.trim() !== '')
+    .map((node) => {
+      const id = node.attrs.anchor!.trim()
+      const navLabel = typeof node.attrs.navLabel === 'string' ? node.attrs.navLabel.trim() : ''
+      const canvasLabel = typeof node.attrs.canvasLabel === 'string' ? node.attrs.canvasLabel.trim() : ''
+      const label = navLabel || canvasLabel || id
+      return { id, href: `#${id}`, label }
+    }),
+)
+
+const showLanguageToggle = computed(() => {
+  const mode = parsePageTheme(props.page?.themeJson).languageMode
+  return mode !== 'vi' && mode !== 'en'
+})
+
+const brandLabel = computed(() => {
+  if (props.owner?.username) return `@${props.owner.username}`
+  return 'Studio'
+})
+
+const safeCvPdfUrl = computed(() => {
+  const raw = props.page?.cvPdfUrl?.trim()
+  if (!raw) return null
+  return /^(https?:\/\/|\/api\/files\/)/i.test(raw) ? raw : null
+})
 
 let observer: IntersectionObserver | null = null
 
-onMounted(() => {
+async function refreshObserver() {
+  observer?.disconnect()
+  observer = null
   if (typeof window === 'undefined' || !('IntersectionObserver' in window)) return
 
-  const sectionIds = ['about', 'skills', 'experience', 'projects', 'contact']
-  const elements = sectionIds
+  await nextTick()
+  const ids = navLinks.value.map((link) => link.id)
+  if (!ids.length) {
+    activeSection.value = ''
+    return
+  }
+  if (!ids.includes(activeSection.value)) {
+    activeSection.value = ids[0]
+  }
+
+  const elements = ids
     .map((id) => document.getElementById(id))
     .filter((el): el is HTMLElement => el !== null)
+
+  if (!elements.length) return
 
   observer = new IntersectionObserver(
     (entries) => {
@@ -56,7 +106,18 @@ onMounted(() => {
   )
 
   elements.forEach((el) => observer?.observe(el))
+}
+
+onMounted(() => {
+  void refreshObserver()
 })
+
+watch(
+  () => navLinks.value.map((link) => link.id).join('|'),
+  () => {
+    void refreshObserver()
+  },
+)
 
 onUnmounted(() => {
   observer?.disconnect()
@@ -71,24 +132,40 @@ function handleNavClick(id: string) {
   closeMobile()
 }
 
-function handleOpenCv() {
+async function handleDownloadPdf() {
   closeMobile()
-  emit('openCv')
+  if (exportingPdf.value) return
+  const target = (document.querySelector('.cv-doc-sheet') || document.querySelector('.cv-themed-canvas')) as HTMLElement | null
+  if (!target) return
+  exportingPdf.value = true
+  try {
+    const computedBg = getComputedStyle(target).backgroundColor
+    const bg = !computedBg || computedBg === 'rgba(0, 0, 0, 0)' || computedBg === 'transparent'
+      ? '#ffffff'
+      : computedBg
+    await exportElementToPdf({
+      element: target,
+      fileName: `${props.page?.slug || 'profile'}.pdf`,
+      backgroundColor: bg,
+    })
+  } finally {
+    exportingPdf.value = false
+  }
 }
 </script>
 
 <template>
-  <header class="no-print sticky top-0 z-40 border-b border-zinc-200 bg-white/95 backdrop-blur-sm">
-    <div class="mx-auto flex h-14 max-w-4xl items-center justify-between px-4 sm:px-6">
+  <header class="no-print sticky top-0 z-40 rounded-2xl border border-zinc-200 bg-white/95 backdrop-blur-sm">
+    <div class="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
       <a
-        href="#about"
-        class="font-mono text-sm font-medium tracking-tight text-zinc-900 transition-colors hover:text-emerald-700"
-        @click="activeSection = 'about'"
+        :href="navLinks[0]?.href || '#'"
+        class="truncate font-mono text-sm font-semibold tracking-tight text-zinc-900 transition-colors hover:text-blue-700"
+        @click="activeSection = navLinks[0]?.id || ''"
       >
-        quang<span class="text-emerald-700">.dev</span>
+        {{ brandLabel }}
       </a>
 
-      <nav class="hidden items-center gap-5 md:flex" aria-label="Primary">
+      <nav class="hidden items-center gap-4 md:flex" aria-label="Primary">
         <a
           v-for="link in navLinks"
           :key="link.href"
@@ -96,43 +173,75 @@ function handleOpenCv() {
           class="text-xs font-medium transition-colors"
           :class="
             activeSection === link.id
-              ? 'text-emerald-700 font-semibold'
+              ? 'text-blue-700 font-semibold'
               : 'text-zinc-600 hover:text-zinc-900'
           "
           @click="activeSection = link.id"
         >
-          {{ link.label[locale] }}
+          {{ link.label }}
         </a>
       </nav>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5">
         <button
+          v-if="showLanguageToggle"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-mono text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-100"
+          class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-100"
           :aria-label="isVi ? 'Switch to English' : 'Chuyển sang tiếng Việt'"
           @click="toggleLocale"
         >
-          <Languages class="h-3.5 w-3.5 text-zinc-500" />
+          <Languages class="size-3.5 text-zinc-500" />
           <span>{{ locale.toUpperCase() }}</span>
         </button>
 
-        <button
-          type="button"
-          class="hidden items-center gap-1.5 rounded border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-zinc-800 sm:inline-flex"
-          @click="handleOpenCv"
+        <a
+          v-if="safeCvPdfUrl"
+          :href="safeCvPdfUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="hidden items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100 sm:inline-flex"
         >
-          <FileText class="h-3.5 w-3.5" />
-          <span>{{ isVi ? 'Xem CV' : 'View CV' }}</span>
-        </button>
+          <FileDown class="size-3.5" />
+          <span>{{ isVi ? 'Tải CV (PDF)' : 'Download CV' }}</span>
+        </a>
 
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 md:hidden"
+          class="inline-flex items-center gap-1 rounded-lg border border-zinc-900 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50"
+          :disabled="exportingPdf"
+          @click="handleDownloadPdf"
+        >
+          <Loader2 v-if="exportingPdf" class="size-3.5 animate-spin" />
+          <FileDown v-else class="size-3.5" />
+          <span class="hidden sm:inline">{{ exportingPdf ? (isVi ? 'Đang xuất…' : 'Exporting…') : (isVi ? 'Tải PDF' : 'Download PDF') }}</span>
+        </button>
+
+        <RouterLink
+          v-if="canEdit && page"
+          :to="editPagePath"
+          class="hidden items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 sm:inline-flex"
+        >
+          <Pencil class="size-3.5" />
+          <span>{{ isVi ? 'Sửa trang này' : 'Edit page' }}</span>
+        </RouterLink>
+
+        <RouterLink
+          v-if="canEdit"
+          :to="workspacePath"
+          class="hidden items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 lg:inline-flex"
+        >
+          <LayoutDashboard class="size-3.5" />
+          <span>{{ isVi ? 'CV của tôi' : 'My CVs' }}</span>
+        </RouterLink>
+
+        <button
+          type="button"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 md:hidden"
           :aria-label="mobileOpen ? 'Close menu' : 'Open menu'"
           @click="mobileOpen = !mobileOpen"
         >
-          <X v-if="mobileOpen" class="h-4 w-4" />
-          <Menu v-else class="h-4 w-4" />
+          <X v-if="mobileOpen" class="size-4" />
+          <Menu v-else class="size-4" />
         </button>
       </div>
     </div>
@@ -146,7 +255,7 @@ function handleOpenCv() {
           v-for="link in navLinks"
           :key="link.href"
           :href="link.href"
-          class="rounded px-3 py-2 text-xs transition-colors"
+          class="rounded-lg px-3 py-2 text-xs transition-colors"
           :class="
             activeSection === link.id
               ? 'bg-zinc-100 font-semibold text-zinc-900'
@@ -154,16 +263,51 @@ function handleOpenCv() {
           "
           @click="handleNavClick(link.id)"
         >
-          {{ link.label[locale] }}
+          {{ link.label }}
         </a>
+
+        <a
+          v-if="safeCvPdfUrl"
+          :href="safeCvPdfUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mt-1 inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800"
+          @click="closeMobile"
+        >
+          <FileDown class="size-3.5" />
+          <span>{{ isVi ? 'Tải CV (PDF)' : 'Download CV' }}</span>
+        </a>
+
         <button
           type="button"
-          class="mt-2 inline-flex items-center justify-center gap-2 rounded bg-zinc-900 px-4 py-2 text-xs font-semibold text-white"
-          @click="handleOpenCv"
+          class="mt-1 inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          :disabled="exportingPdf"
+          @click="handleDownloadPdf"
         >
-          <FileText class="h-3.5 w-3.5" />
-          <span>{{ isVi ? 'Xem & tải CV' : 'View & Download CV' }}</span>
+          <Loader2 v-if="exportingPdf" class="size-3.5 animate-spin" />
+          <FileDown v-else class="size-3.5" />
+          <span>{{ exportingPdf ? (isVi ? 'Đang xuất PDF…' : 'Exporting PDF…') : (isVi ? 'Tải PDF' : 'Download PDF') }}</span>
         </button>
+
+        <RouterLink
+          v-if="canEdit && page"
+          :to="editPagePath"
+          class="mt-1 inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700"
+          @click="closeMobile"
+        >
+          <Pencil class="size-3.5" />
+          <span>{{ isVi ? 'Sửa trang này' : 'Edit page' }}</span>
+        </RouterLink>
+
+        <RouterLink
+          v-if="canEdit"
+          :to="workspacePath"
+          class="mt-1 inline-flex items-center justify-center gap-2 rounded-lg border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700"
+          @click="closeMobile"
+        >
+          <LayoutDashboard class="size-3.5" />
+          <span>{{ isVi ? 'CV của tôi' : 'My CVs' }}</span>
+        </RouterLink>
       </nav>
     </div>
   </header>
