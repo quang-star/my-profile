@@ -28,6 +28,8 @@ public interface PageRepository extends JpaRepository<PageEntity, String> {
 
     List<PageEntity> findAllByOrderByUpdatedAtDesc();
 
+    List<PageEntity> findByVisibilityIgnoreCaseOrderByUpdatedAtDesc(String visibility);
+
     long countByOwnerId(String ownerId);
 
     long countByVisibility(String visibility);

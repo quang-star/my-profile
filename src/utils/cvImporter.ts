@@ -68,43 +68,43 @@ const SECTION_KEYWORDS: Array<{ kind: ImportedSectionKind; patterns: RegExp[] }>
   {
     kind: 'contact',
     patterns: [
-      /\b(liên hệ|thông tin cá nhân|thông tin liên hệ|contact|personal info|personal details)\b/i,
+      /(?<![\p{L}\p{N}])(liên hệ|thông tin cá nhân|thông tin liên hệ|contact|personal info|personal details)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'summary',
     patterns: [
-      /\b(mục tiêu nghề nghiệp|mục tiêu|giới thiệu|tóm tắt|về tôi|about me|summary|profile|objective|career objective)\b/i,
+      /(?<![\p{L}\p{N}])(mục tiêu nghề nghiệp|mục tiêu|giới thiệu|tóm tắt|về tôi|about me|summary|profile|objective|career objective)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'experience',
     patterns: [
-      /\b(kinh nghiệm làm việc|kinh nghiệm|quá trình công tác|hoạt động|experience|work experience|employment|career history)\b/i,
+      /(?<![\p{L}\p{N}])(kinh nghiệm làm việc|kinh nghiệm|quá trình công tác|hoạt động|experience|work experience|employment|career history)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'education',
     patterns: [
-      /\b(học vấn|trình độ học vấn|education|academic|qualifications)\b/i,
+      /(?<![\p{L}\p{N}])(học vấn|trình độ học vấn|education|academic|qualifications)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'skills',
     patterns: [
-      /\b(kỹ năng|các kỹ năng|chuyên môn|công nghệ|ngôn ngữ|ngoại ngữ|skills|technical skills|core competencies|languages|tech stack)\b/i,
+      /(?<![\p{L}\p{N}])(kỹ năng|các kỹ năng|chuyên môn|công nghệ|ngôn ngữ|ngoại ngữ|skills|technical skills|core competencies|languages|tech stack)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'projects',
     patterns: [
-      /\b(dự án|dự án nổi bật|sản phẩm|projects|key projects|portfolio)\b/i,
+      /(?<![\p{L}\p{N}])(dự án|dự án nổi bật|sản phẩm|projects|key projects|portfolio)(?![\p{L}\p{N}])/iu,
     ],
   },
   {
     kind: 'certificates',
     patterns: [
-      /\b(chứng chỉ|giải thưởng|danh hiệu|sở thích|certifications|certificates|awards|honors|interests)\b/i,
+      /(?<![\p{L}\p{N}])(chứng chỉ|giải thưởng|danh hiệu|sở thích|certifications|certificates|awards|honors|interests)(?![\p{L}\p{N}])/iu,
     ],
   },
 ]

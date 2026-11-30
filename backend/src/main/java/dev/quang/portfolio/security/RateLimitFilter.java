@@ -33,6 +33,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final RateLimitRule FORGOT_PASSWORD_RULE = new RateLimitRule("forgot-password", 5, Duration.ofMinutes(15));
     private static final RateLimitRule RESET_PASSWORD_RULE = new RateLimitRule("reset-password", 10, Duration.ofMinutes(15));
     private static final RateLimitRule CONTACT_RULE = new RateLimitRule("contact", 5, Duration.ofMinutes(10));
+    private static final RateLimitRule AI_RULE = new RateLimitRule("ai", 20, Duration.ofMinutes(10));
 
     private final boolean enabled;
     private final Map<String, Deque<Instant>> buckets = Collections.synchronizedMap(
@@ -68,8 +69,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         String clientIp = extractClientIp(request);
         String key = rule.name() + "|" + clientIp;
-        if (!tryAcquire(key, rule)) {
+        long retryAfterSeconds = tryAcquire(key, rule);
+        if (retryAfterSeconds > 0) {
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write("{\"error\":\"Too many requests. Please try again later.\"}");
             return;
@@ -86,11 +89,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
             case "/api/auth/google" -> GOOGLE_RULE;
             case "/api/auth/forgot-password" -> FORGOT_PASSWORD_RULE;
             case "/api/auth/reset-password" -> RESET_PASSWORD_RULE;
+            case "/api/contact" -> CONTACT_RULE;
+            case "/api/ai/parse-cv", "/api/ai/translate-doc", "/api/ai/build-page" -> AI_RULE;
             default -> PAGE_CONTACT_PATTERN.matcher(path).matches() ? CONTACT_RULE : null;
         };
     }
 
-    private boolean tryAcquire(String key, RateLimitRule rule) {
+    private long tryAcquire(String key, RateLimitRule rule) {
         Instant now = Instant.now();
         Instant cutoff = now.minus(rule.window());
         synchronized (buckets) {
@@ -99,10 +104,14 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 timestamps.pollFirst();
             }
             if (timestamps.size() >= rule.maxRequests()) {
-                return false;
+                Instant oldest = timestamps.peekFirst();
+                long seconds = oldest != null
+                        ? Duration.between(now, oldest.plus(rule.window())).getSeconds()
+                        : rule.window().getSeconds();
+                return Math.max(1L, seconds);
             }
             timestamps.addLast(now);
-            return true;
+            return 0L;
         }
     }
 
