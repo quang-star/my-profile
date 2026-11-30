@@ -38,25 +38,35 @@ public class ProductionSecretGuard implements ApplicationRunner {
         if (!isProd) {
             return;
         }
-        if (jwtSecret.toLowerCase(Locale.ROOT).contains("change-this")) {
+        String trimmedJwt = jwtSecret.trim();
+        if (trimmedJwt.length() < 32 || containsPlaceholder(trimmedJwt)) {
             throw new IllegalStateException(
-                    "Refusing to start in production with default/placeholder app.jwt.secret containing 'change-this'"
+                    "Refusing to start in production with weak or placeholder app.jwt.secret (must be >= 32 chars)"
             );
         }
-        if ("admin123".equals(adminPassword)) {
+        String trimmedAdminPass = adminPassword.trim();
+        if (trimmedAdminPass.length() < 8
+                || "admin123".equals(trimmedAdminPass)
+                || containsPlaceholder(trimmedAdminPass)) {
             throw new IllegalStateException(
-                    "Refusing to start in production with default app.admin.password ('admin123')"
+                    "Refusing to start in production with weak or placeholder app.admin.password"
             );
         }
         if (!encryptionKey.isBlank()) {
-            String lowered = encryptionKey.toLowerCase(Locale.ROOT);
-            if (lowered.contains("change-this")
-                    || lowered.contains("replace-with")
-                    || encryptionKey.trim().length() < 16) {
+            String trimmedEncryption = encryptionKey.trim();
+            if (trimmedEncryption.length() < 16 || containsPlaceholder(trimmedEncryption)) {
                 throw new IllegalStateException(
                         "Refusing to start in production with weak or placeholder app.encryption.key"
                 );
             }
         }
+    }
+
+    private static boolean containsPlaceholder(String value) {
+        String lowered = value.toLowerCase(Locale.ROOT);
+        return lowered.contains("change-this")
+                || lowered.contains("change_me")
+                || lowered.contains("change-me")
+                || lowered.contains("replace-with");
     }
 }

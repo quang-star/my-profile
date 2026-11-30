@@ -735,4 +735,40 @@ class MultiTenantApiIntegrationTest {
                         .header("Authorization", "Bearer " + superAdminToken))
                 .andExpect(status().isNoContent());
     }
+
+    @Test
+    void seoSitemapAndRobotsWork() throws Exception {
+        String userToken = register("seouser", "seouser@example.com", "secret1234");
+
+        mockMvc.perform(post("/api/my/pages")
+                        .header("Authorization", "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "title": "Public SEO Page", "slug": "seo-public-cv", "visibility": "PUBLIC" }
+                                """))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/my/pages")
+                        .header("Authorization", "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "title": "Secret Draft Page", "slug": "seo-secret-draft", "visibility": "DRAFT" }
+                                """))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/public/robots.txt"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
+                .andExpect(content().string(containsString("Disallow: /admin")))
+                .andExpect(content().string(containsString("Sitemap:")))
+                .andExpect(content().string(containsString("/sitemap.xml")));
+
+        mockMvc.perform(get("/api/public/sitemap.xml"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_XML))
+                .andExpect(content().string(containsString("<urlset")))
+                .andExpect(content().string(containsString("/@seouser")))
+                .andExpect(content().string(containsString("/@seouser/seo-public-cv")))
+                .andExpect(content().string(not(containsString("seo-secret-draft"))));
+    }
 }
