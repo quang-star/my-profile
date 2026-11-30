@@ -21,7 +21,7 @@ A full-stack multi-tenant portfolio, interactive CV builder, and document studio
 - **A4 & Web Layouts + Clickable PDF Export**:
   - Switch between A4 paper (with live page-break guides), Standard/Wide/Custom web widths, paper vs. transparent surface themes, and export PDFs via `jsPDF` / `html-to-image` + `@media print` rules.
 - **Authentication, Security & SuperAdmin Console (`/admin`)**:
-  - Email/username + password JWT auth, optional Google OAuth2 Sign-In, Forgot/Reset Password via SMTP, rate limiting (`RateLimitFilter`), HTML sanitization, and production startup security validation (`ProductionSecurityValidator`).
+  - Email/username + password JWT auth, optional Google OAuth2 Sign-In, Forgot/Reset Password via SMTP, rate limiting (`RateLimitFilter`), HTML sanitization, and production startup security validation (`ProductionSecretGuard`).
   - SuperAdmin dashboard to manage users, pages, featured templates, Home page configuration, AI router settings & live test, and dynamic Feature Flags (AI Copilot, CV Import, AI Translate, PDF Export, Maintenance Mode).
 
 ---
@@ -170,6 +170,9 @@ npm run dev
 # Type-check only
 npm run typecheck
 
+# Run frontend unit tests (Vitest)
+npm test
+
 # Production build (type-check + Vite bundle)
 npm run build
 ```
@@ -190,6 +193,7 @@ npm run build
 | `GET` | `/api/public/templates` | List public template pages |
 | `POST` | `/api/public/pages/{pageId}/contact` | Submit a contact form message to a page |
 | `GET` | `/api/public/og/home` · `/api/public/og/u/{username}` · `/api/public/og/u/{username}/{slug}` | OpenGraph metadata previews |
+| `GET` | `/api/public/sitemap.xml` · `/api/public/robots.txt` | Dynamic XML sitemap of public pages & crawler rules (also proxied at `/sitemap.xml` & `/robots.txt`) |
 | `GET` | `/api/files/{id}` | Retrieve an uploaded file by ID |
 
 ### Authentication (`/api/auth`)
