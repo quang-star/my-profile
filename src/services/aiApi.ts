@@ -149,7 +149,7 @@ async function apiSseRequest<T>(
       const { value, done } = await reader.read()
       if (done) break
 
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n')
       let boundaryIndex = buffer.indexOf('\n\n')
       while (boundaryIndex !== -1) {
         const frame = buffer.slice(0, boundaryIndex)
@@ -159,7 +159,7 @@ async function apiSseRequest<T>(
       }
     }
 
-    buffer += decoder.decode().replace(/\r\n/g, '\n')
+    buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n')
     if (buffer.trim()) {
       for (const frame of buffer.split('\n\n')) {
         handleFrame(frame)
