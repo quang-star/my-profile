@@ -167,8 +167,16 @@
   }
   .tiptap-doc-content .ProseMirror a {
     color: var(--cv-primary, #1d4ed8);
+    text-decoration: none;
+    transition: color 120ms ease;
+  }
+  .tiptap-doc-content .ProseMirror a:hover {
+    color: var(--cv-primary, #1d4ed8);
     text-decoration: underline;
-    text-underline-offset: 2px;
+    text-underline-offset: 3px;
+  }
+  .tiptap-doc-content .ProseMirror a:hover span {
+    color: var(--cv-primary, #1d4ed8) !important;
   }
   .tiptap-doc-content .ProseMirror hr {
     border: 0;
@@ -295,6 +303,41 @@
     height: auto;
     border-radius: 0.75rem;
     margin: 0.4rem 0;
+  }
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: -0.16em;
+    margin-right: 0.42em;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-selected {
+    outline: 1.5px solid #10b981;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-svg,
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-svg-el {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    width: auto;
+  }
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-svg > svg {
+    height: 100%;
+    width: auto;
+    display: block;
+  }
+  .tiptap-doc-content .ProseMirror .cv-inline-icon-fallback {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    border-radius: 9999px;
+    background-color: currentColor;
+    opacity: 0.2;
   }
   .tiptap-doc-content .ProseMirror p.is-editor-empty:first-child::before {
     content: attr(data-placeholder);

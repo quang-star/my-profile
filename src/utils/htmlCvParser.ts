@@ -9,6 +9,7 @@ import {
   type ImportedSectionPreview,
 } from '@/utils/cvImporter'
 import { colorDistance, isDarkColor, isNeutralColor, normalizeHex } from '@/utils/pageTheme'
+import { mapFontAwesomeClassesToIconName } from '@/utils/iconLoader'
 
 function sanitizeHtmlForIframe(rawHtml: string): { html: string; warnings: string[] } {
   const warnings: string[] = []
@@ -91,6 +92,13 @@ function serializeInlineRichHtml(el: Element, win: Window): string {
       return
     }
     if (['script', 'style', 'svg'].includes(tag)) return
+    const faIcon = (tag === 'i' || tag === 'span')
+      ? mapFontAwesomeClassesToIconName(child.getAttribute('class') || '')
+      : null
+    if (faIcon) {
+      parts.push(`<span data-inline-icon="${escapeHtml(faIcon)}"></span>`)
+      return
+    }
 
     const st = win.getComputedStyle(child)
     const fw = parseInt(st.fontWeight, 10) || 400

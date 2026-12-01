@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import type { BlockState, ContentNode } from '@/types/node'
+import { mapFontAwesomeClassesToIconName } from '@/utils/iconLoader'
 
 export function isDocumentTree(nodes: ContentNode[]): boolean {
   return nodes.some((node) => node.tag === 'document')
@@ -31,6 +32,26 @@ function htmlToInlineContent(rawHtml: string): JSONContent[] {
     const tag = el.tagName.toLowerCase()
     if (tag === 'br') {
       out.push({ type: 'hardBreak' })
+      return
+    }
+    const dataIcon = el.getAttribute('data-inline-icon')?.trim()
+    const faIcon = !dataIcon && (tag === 'i' || tag === 'span')
+      ? mapFontAwesomeClassesToIconName(el.getAttribute('class') || '')
+      : null
+    const resolvedIcon = dataIcon || faIcon
+    if (resolvedIcon) {
+      const iconNode: JSONContent = {
+        type: 'inlineIcon',
+        attrs: {
+          name: resolvedIcon,
+          ...(el.getAttribute('data-size') ? { size: el.getAttribute('data-size') } : {}),
+          ...(el.getAttribute('data-color') ? { color: el.getAttribute('data-color') } : {}),
+        },
+      }
+      if (activeMarks.length) {
+        iconNode.marks = [...activeMarks]
+      }
+      out.push(iconNode)
       return
     }
     const nextMarks = [...activeMarks]

@@ -32,6 +32,7 @@ import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -123,6 +124,8 @@ public class AiCvParserService {
             8) "badgeListBlock": { "type": "badgeListBlock", "attrs": { "items": ["React", "Java"], "bgColor": "#hex", "textColor": "#hex", "borderColor": "#hex", "radius": 999, "align": "left", "marginBottom": 10 } }
             9) "linkButtonBlock": { "type": "linkButtonBlock", "attrs": { "items": [{"label": "Email", "href": "mailto:...", "variant": "primary"|"outline"}], "align": "left", "marginBottom": 10 } }
             10) "table": { "type": "table", "attrs": { "borderStyle": "none"|"horizontal"|"grid", "borderColor": "", "cellPadding": "compact"|"normal"|"relaxed", "striped": false }, "content": [ { "type": "tableRow", "content": [ { "type": "tableCell", "content": [ { "type": "paragraph", ... } ] } ] } ] }
+            11) "inlineIcon" (inline SVG icon inside paragraphs/headings/links — NEVER emit raw <svg> or <i> HTML): { "type": "inlineIcon", "attrs": { "name": "mail"|"phone"|"github"|"linkedin"|"map-pin"|"globe"|"fa6-regular:envelope"|"fa6-brands:github"|"fa6-solid:phone"|"fa6-solid:location-pin"|"simple-icons:laravel"|"lucide:...", "size": "14px", "color": "#hex" } }
+                Allowed remote prefixes: fa6-solid, fa6-regular, fa6-brands, lucide, simple-icons, mdi, tabler, heroicons, bi, ri, ph, logos, devicon.
 
             Text nodes & marks:
             { "type": "text", "text": "...", "marks": [ { "type": "bold" }, { "type": "italic" }, { "type": "underline" }, { "type": "link", "attrs": { "href": "https://..." } }, { "type": "textStyle", "attrs": { "color": "#hex", "fontSize": "14px" } } ] }
@@ -207,6 +210,7 @@ public class AiCvParserService {
             8) "badgeListBlock": { "type": "badgeListBlock", "attrs": { "items": ["React", "Java"], "bgColor": "#hex", "textColor": "#hex", "borderColor": "#hex", "radius": 999, "align": "left", "marginBottom": 10 } }
             9) "linkButtonBlock": { "type": "linkButtonBlock", "attrs": { "items": [{"label": "Email", "href": "mailto:...", "variant": "primary"|"outline"}], "align": "left", "marginBottom": 10 } }
             10) "table" (use ONLY for multi-row structured grids such as a 2-column Skills matrix "Category | Items" — NEVER use "table" for a single-row Title/Date header!): { "type": "table", "content": [ { "type": "tableRow", "content": [ { "type": "tableCell", "content": [ { "type": "paragraph", ... } ] } ] } ] }
+            11) "inlineIcon" (inline icon inside paragraphs/headings/links — NEVER output raw <svg> or <i> HTML): { "type": "inlineIcon", "attrs": { "name": "mail"|"phone"|"github"|"linkedin"|"map-pin"|"globe"|"fa6-regular:envelope"|"fa6-brands:github"|"fa6-solid:phone"|"fa6-solid:location-pin"|"lucide:..."|"simple-icons:..." } }
                For Title/Institution/Project on left + Date on right, use a borderless 2-column "columnsBlock":
                { "type": "columnsBlock", "attrs": { "widths": [74, 26], "gap": 8, "marginTop": 4, "marginBottom": 2, "stackMobile": false }, "content": [
                  { "type": "columnCell", "attrs": { "bgColor": "transparent", "textColor": "", "borderColor": "transparent", "paddingX": 0, "paddingY": 0, "radius": 0 }, "content": [ { "type": "paragraph", "attrs": { "textAlign": "left" }, "content": [ ... ] } ] },
@@ -243,6 +247,8 @@ public class AiCvParserService {
     private final SystemSettingRepository settingRepository;
     private final SecretCryptoService secretCryptoService;
     private final ObjectMapper objectMapper;
+    private final TiptapDocumentSanitizer tiptapDocumentSanitizer;
+    private final IconCacheService iconCacheService;
     private final HttpClient httpClient;
     private final boolean defaultEnabled;
     private final String defaultBaseUrl;
@@ -260,9 +266,38 @@ public class AiCvParserService {
             @Value("${app.ai.model:kr/claude-sonnet-4.5}") String defaultModel,
             @Value("${app.ai.rewrite-localhost-in-docker:true}") boolean rewriteLocalhostInDocker
     ) {
+        this(
+                settingRepository,
+                secretCryptoService,
+                objectMapper,
+                new TiptapDocumentSanitizer(),
+                null,
+                defaultEnabled,
+                defaultBaseUrl,
+                defaultApiKey,
+                defaultModel,
+                rewriteLocalhostInDocker
+        );
+    }
+
+    @Autowired
+    public AiCvParserService(
+            SystemSettingRepository settingRepository,
+            SecretCryptoService secretCryptoService,
+            ObjectMapper objectMapper,
+            TiptapDocumentSanitizer tiptapDocumentSanitizer,
+            IconCacheService iconCacheService,
+            @Value("${app.ai.enabled:true}") boolean defaultEnabled,
+            @Value("${app.ai.base-url:http://host.docker.internal:20128/v1}") String defaultBaseUrl,
+            @Value("${app.ai.api-key:}") String defaultApiKey,
+            @Value("${app.ai.model:kr/claude-sonnet-4.5}") String defaultModel,
+            @Value("${app.ai.rewrite-localhost-in-docker:true}") boolean rewriteLocalhostInDocker
+    ) {
         this.settingRepository = settingRepository;
         this.secretCryptoService = secretCryptoService;
         this.objectMapper = objectMapper;
+        this.tiptapDocumentSanitizer = tiptapDocumentSanitizer != null ? tiptapDocumentSanitizer : new TiptapDocumentSanitizer();
+        this.iconCacheService = iconCacheService;
         this.httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -447,7 +482,7 @@ public class AiCvParserService {
                         .limit(3)
                         .toList();
 
-        String rawText = request.rawText() == null ? "" : truncate(request.rawText(), 30_000);
+        String rawText = request.rawText() == null ? "" : truncate(request.rawText(), 100_000);
         if (images.isEmpty() && rawText.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không có dữ liệu ảnh hoặc nội dung văn bản để phân tích.");
         }
@@ -533,28 +568,37 @@ public class AiCvParserService {
 
             String assistantOutput = requireNonEmptyContent(completion, "AI translate-doc");
             int rawLen = assistantOutput.length();
+            String cleanedArray = extractJsonArray(assistantOutput);
             List<String> translated;
             try {
-                translated = objectMapper.readValue(extractJsonArray(assistantOutput), STRING_LIST_TYPE);
+                translated = objectMapper.readValue(cleanedArray, STRING_LIST_TYPE);
             } catch (JsonProcessingException ex) {
-                log.warn("AI translate-doc returned invalid/truncated JSON (finishReason={}, chars={}): {}",
-                        completion.finishReason(), rawLen, describeException(ex));
-                if ("length".equalsIgnoreCase(completion.finishReason())) {
+                if (!"length".equalsIgnoreCase(completion.finishReason())) {
+                    try {
+                        translated = objectMapper.readValue(repairJson(cleanedArray), STRING_LIST_TYPE);
+                        log.info("AI translate-doc JSON repaired successfully (chars={})", rawLen);
+                    } catch (JsonProcessingException repairEx) {
+                        log.warn("AI translate-doc returned invalid/truncated JSON (finishReason={}, chars={}): {}",
+                                completion.finishReason(), rawLen, describeException(ex));
+                        if (ex instanceof JsonEOFException) {
+                            throw new ResponseStatusException(
+                                    HttpStatus.BAD_GATEWAY,
+                                    "Phản hồi JSON dịch từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
+                            );
+                        }
+                        throw new ResponseStatusException(
+                                HttpStatus.BAD_GATEWAY,
+                                "AI trả về mảng JSON dịch không hợp lệ: " + truncate(describeException(ex), 220)
+                        );
+                    }
+                } else {
+                    log.warn("AI translate-doc returned invalid/truncated JSON (finishReason={}, chars={}): {}",
+                            completion.finishReason(), rawLen, describeException(ex));
                     throw new ResponseStatusException(
                             HttpStatus.BAD_GATEWAY,
                             "Phản hồi dịch từ AI bị cắt ngang do chạm giới hạn độ dài đầu ra (" + rawLen + " ký tự). Vui lòng thử lại hoặc chọn model hỗ trợ output dài hơn."
                     );
                 }
-                if (ex instanceof JsonEOFException) {
-                    throw new ResponseStatusException(
-                            HttpStatus.BAD_GATEWAY,
-                            "Phản hồi JSON dịch từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
-                    );
-                }
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY,
-                        "AI trả về mảng JSON dịch không hợp lệ: " + truncate(describeException(ex), 220)
-                );
             }
             int limit = Math.min(setters.size(), translated.size());
             int applied = 0;
@@ -612,7 +656,7 @@ public class AiCvParserService {
             }
             if (request.currentDoc() != null) {
                 latestUser.append("Current page document JSON:\n")
-                        .append(truncate(objectMapper.writeValueAsString(request.currentDoc()), 34_000))
+                        .append(truncate(objectMapper.writeValueAsString(request.currentDoc()), 100_000))
                         .append("\n");
             }
             latestUser.append("\nUser message:\n").append(truncate(request.prompt().trim(), 6000));
@@ -632,7 +676,17 @@ public class AiCvParserService {
             int rawLen = assistantOutput.length();
             String cleaned = extractJsonObject(assistantOutput);
             try {
-                Map<String, Object> parsed = objectMapper.readValue(cleaned, MAP_TYPE);
+                Map<String, Object> parsed;
+                try {
+                    parsed = objectMapper.readValue(cleaned, MAP_TYPE);
+                } catch (JsonProcessingException firstEx) {
+                    if (!"length".equalsIgnoreCase(completion.finishReason()) && cleaned.trim().startsWith("{")) {
+                        parsed = objectMapper.readValue(repairJson(cleaned), MAP_TYPE);
+                        log.info("AI build-page JSON repaired successfully (chars={})", rawLen);
+                    } else {
+                        throw firstEx;
+                    }
+                }
                 String action = parsed.get("action") != null ? String.valueOf(parsed.get("action")).trim().toLowerCase(Locale.ROOT) : "";
                 String reply = parsed.get("reply") instanceof String r ? r.trim() : "";
 
@@ -640,9 +694,12 @@ public class AiCvParserService {
                         && parsed.get("doc") instanceof Map<?, ?> rawDoc
                         && "doc".equals(rawDoc.get("type"))
                         && rawDoc.get("content") instanceof List<?>) {
-                    Map<String, Object> doc = (Map<String, Object>) rawDoc;
+                    Map<String, Object> doc = tiptapDocumentSanitizer.sanitizeDocument(rawDoc);
+                    if (iconCacheService != null) {
+                        tiptapDocumentSanitizer.prewarmAndPruneIcons(doc, iconCacheService, 20);
+                    }
                     Map<String, Object> theme = parsed.get("theme") instanceof Map<?, ?> rawTheme
-                            ? (Map<String, Object>) rawTheme
+                            ? tiptapDocumentSanitizer.sanitizeTheme(rawTheme)
                             : Map.of();
                     String finalReply = reply.isEmpty() ? "Đã cập nhật trang theo yêu cầu." : reply;
                     return new BuildPageResponse("apply", finalReply, theme, doc, List.of());
@@ -1181,24 +1238,18 @@ public class AiCvParserService {
         try {
             parsed = objectMapper.readValue(cleaned, MAP_TYPE);
         } catch (JsonProcessingException ex) {
-            log.warn("AI parse-cv returned invalid/truncated JSON (finishReason={}, chars={}): {}",
-                    completion.finishReason(), rawLen, describeException(ex));
-            if ("length".equalsIgnoreCase(completion.finishReason())) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY,
-                        "Phản hồi từ AI bị cắt ngang do chạm giới hạn độ dài đầu ra (" + rawLen + " ký tự). Vui lòng thử lại hoặc chọn model hỗ trợ output dài hơn."
-                );
+            if (!"length".equalsIgnoreCase(completion.finishReason())) {
+                try {
+                    parsed = objectMapper.readValue(repairJson(cleaned), MAP_TYPE);
+                    log.info("AI parse-cv JSON repaired successfully (chars={})", rawLen);
+                } catch (JsonProcessingException repairEx) {
+                    throwInvalidJsonException(completion, rawLen, ex);
+                    return null;
+                }
+            } else {
+                throwInvalidJsonException(completion, rawLen, ex);
+                return null;
             }
-            if (ex instanceof JsonEOFException) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY,
-                        "Phản hồi JSON từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
-                );
-            }
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_GATEWAY,
-                    "AI trả về JSON không hợp lệ: " + truncate(describeException(ex), 220)
-            );
         }
 
         Object docObj = parsed.get("doc");
@@ -1206,25 +1257,138 @@ public class AiCvParserService {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "AI trả về cấu trúc JSON chưa hợp lệ (thiếu doc.content).");
         }
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> doc = (Map<String, Object>) docObj;
-        @SuppressWarnings("unchecked")
-        Map<String, Object> theme = parsed.get("theme") instanceof Map<?, ?>
-                ? (Map<String, Object>) parsed.get("theme")
+        Map<String, Object> doc = tiptapDocumentSanitizer.sanitizeDocument(docMap);
+        if (iconCacheService != null) {
+            tiptapDocumentSanitizer.prewarmAndPruneIcons(doc, iconCacheService, 20);
+        }
+        Map<String, Object> theme = parsed.get("theme") instanceof Map<?, ?> rawTheme
+                ? tiptapDocumentSanitizer.sanitizeTheme(rawTheme)
                 : Map.of();
 
         return new ParseCvResponse(theme, doc, notes);
+    }
+
+    private void throwInvalidJsonException(ChatCompletionResult completion, int rawLen, JsonProcessingException ex) {
+        log.warn("AI parse-cv returned invalid/truncated JSON (finishReason={}, chars={}): {}",
+                completion.finishReason(), rawLen, describeException(ex));
+        if ("length".equalsIgnoreCase(completion.finishReason())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Phản hồi từ AI bị cắt ngang do chạm giới hạn độ dài đầu ra (" + rawLen + " ký tự). Vui lòng thử lại hoặc chọn model hỗ trợ output dài hơn."
+            );
+        }
+        if (ex instanceof JsonEOFException) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Phản hồi JSON từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
+            );
+        }
+        throw new ResponseStatusException(
+                HttpStatus.BAD_GATEWAY,
+                "AI trả về JSON không hợp lệ: " + truncate(describeException(ex), 220)
+        );
     }
 
     private String extractJsonObject(String raw) {
         if (raw == null) return "{}";
         String trimmed = stripCodeFences(raw);
         int start = trimmed.indexOf('{');
-        int end = trimmed.lastIndexOf('}');
+        int end = Math.max(trimmed.lastIndexOf('}'), trimmed.lastIndexOf(']'));
         if (start >= 0 && end > start) {
             return trimmed.substring(start, end + 1);
         }
         return trimmed;
+    }
+
+    String repairJson(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "{}";
+        }
+        Deque<Character> stack = new ArrayDeque<>();
+        StringBuilder out = new StringBuilder(raw.length() + 16);
+        boolean inString = false;
+        boolean escaped = false;
+
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    out.append(c);
+                    escaped = false;
+                } else if (c == '\\') {
+                    out.append(c);
+                    escaped = true;
+                } else if (c == '"') {
+                    out.append(c);
+                    inString = false;
+                } else if (c == '\n') {
+                    out.append("\\n");
+                } else if (c == '\r') {
+                    out.append("\\r");
+                } else if (c == '\t') {
+                    out.append("\\t");
+                } else {
+                    out.append(c);
+                }
+                continue;
+            }
+
+            if (c == '"') {
+                out.append(c);
+                inString = true;
+            } else if (c == '{' || c == '[') {
+                stack.push(c);
+                out.append(c);
+            } else if (c == '}') {
+                if (stack.contains('{')) {
+                    while (!stack.isEmpty() && stack.peek() != '{') {
+                        stripTrailingComma(out);
+                        stack.pop();
+                        out.append(']');
+                    }
+                    stripTrailingComma(out);
+                    stack.pop();
+                    out.append('}');
+                }
+            } else if (c == ']') {
+                if (stack.contains('[')) {
+                    while (!stack.isEmpty() && stack.peek() != '[') {
+                        stripTrailingComma(out);
+                        stack.pop();
+                        out.append('}');
+                    }
+                    stripTrailingComma(out);
+                    stack.pop();
+                    out.append(']');
+                }
+            } else {
+                out.append(c);
+            }
+        }
+
+        if (inString) {
+            if (escaped && out.length() > 0 && out.charAt(out.length() - 1) == '\\') {
+                out.deleteCharAt(out.length() - 1);
+            }
+            out.append('"');
+        }
+        stripTrailingComma(out);
+        while (!stack.isEmpty()) {
+            stripTrailingComma(out);
+            char open = stack.pop();
+            out.append(open == '{' ? '}' : ']');
+        }
+        return out.toString();
+    }
+
+    private void stripTrailingComma(StringBuilder sb) {
+        int idx = sb.length() - 1;
+        while (idx >= 0 && Character.isWhitespace(sb.charAt(idx))) {
+            idx--;
+        }
+        if (idx >= 0 && sb.charAt(idx) == ',') {
+            sb.deleteCharAt(idx);
+        }
     }
 
     private String extractJsonArray(String raw) {

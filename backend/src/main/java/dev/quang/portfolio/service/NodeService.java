@@ -8,8 +8,10 @@ import dev.quang.portfolio.entity.PageEntity;
 import dev.quang.portfolio.repository.ContentNodeRepository;
 import dev.quang.portfolio.repository.PageRepository;
 import dev.quang.portfolio.security.AuthenticatedUser;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,6 +27,7 @@ public class NodeService {
     private final ContentNodeRepository nodeRepository;
     private final PageRepository pageRepository;
     private final HtmlSanitizerService htmlSanitizerService;
+    private final TiptapDocumentSanitizer tiptapDocumentSanitizer;
     private final ObjectMapper objectMapper;
 
     public NodeService(
@@ -33,9 +36,21 @@ public class NodeService {
             HtmlSanitizerService htmlSanitizerService,
             ObjectMapper objectMapper
     ) {
+        this(nodeRepository, pageRepository, htmlSanitizerService, new TiptapDocumentSanitizer(), objectMapper);
+    }
+
+    @Autowired
+    public NodeService(
+            ContentNodeRepository nodeRepository,
+            PageRepository pageRepository,
+            HtmlSanitizerService htmlSanitizerService,
+            TiptapDocumentSanitizer tiptapDocumentSanitizer,
+            ObjectMapper objectMapper
+    ) {
         this.nodeRepository = nodeRepository;
         this.pageRepository = pageRepository;
         this.htmlSanitizerService = htmlSanitizerService;
+        this.tiptapDocumentSanitizer = tiptapDocumentSanitizer;
         this.objectMapper = objectMapper;
     }
 
@@ -134,7 +149,7 @@ public class NodeService {
             entity.setSortOrder(maxOrder + 1);
         }
 
-        entity.setAttrsJson(writeAttrs(request.attrs()));
+        entity.setAttrsJson(writeAttrsForTag(entity.getTag(), request.attrs()));
         entity.setContentVi(htmlSanitizerService.sanitize(request.contentVi()));
         entity.setContentEn(htmlSanitizerService.sanitize(request.contentEn()));
         entity.setUpdatedAt(OffsetDateTime.now());
@@ -282,7 +297,7 @@ public class NodeService {
             node.setParentId(state.parentId());
             node.setTag(state.tag().trim().toLowerCase(Locale.ROOT));
             node.setSortOrder(state.sortOrder());
-            node.setAttrsJson(writeAttrs(state.attrs()));
+            node.setAttrsJson(writeAttrsForTag(node.getTag(), state.attrs()));
             node.setContentVi(htmlSanitizerService.sanitize(state.contentVi()));
             node.setContentEn(htmlSanitizerService.sanitize(state.contentEn()));
             node.setUpdatedAt(OffsetDateTime.now());
@@ -331,7 +346,7 @@ public class NodeService {
             entity.setParentId(state.parentId() != null ? idMap.get(state.parentId()) : null);
             entity.setTag(state.tag().trim().toLowerCase(Locale.ROOT));
             entity.setSortOrder(state.sortOrder());
-            entity.setAttrsJson(writeAttrs(state.attrs()));
+            entity.setAttrsJson(writeAttrsForTag(entity.getTag(), state.attrs()));
             entity.setContentVi(htmlSanitizerService.sanitize(state.contentVi()));
             entity.setContentEn(htmlSanitizerService.sanitize(state.contentEn()));
             entity.setUpdatedAt(now);
@@ -405,6 +420,17 @@ public class NodeService {
         } catch (Exception ex) {
             return Map.of();
         }
+    }
+
+    private String writeAttrsForTag(String tag, Map<String, Object> attrs) {
+        Map<String, Object> safeAttrs = "document".equals(tag)
+                ? tiptapDocumentSanitizer.sanitizeDocumentNodeAttrs(attrs)
+                : attrs;
+        String json = writeAttrs(safeAttrs);
+        if (json.getBytes(StandardCharsets.UTF_8).length > TiptapDocumentSanitizer.MAX_ATTRS_JSON_BYTES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Node attributes payload exceeds maximum size");
+        }
+        return json;
     }
 
     private String writeAttrs(Map<String, Object> attrs) {

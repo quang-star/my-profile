@@ -729,7 +729,7 @@ export async function extractPdfPayloadForAi(
 
   return {
     pageImages,
-    rawText: textChunks.join('\n\n').slice(0, 30_000),
+    rawText: textChunks.join('\n\n').slice(0, 100_000),
     colorHints,
   }
 }

@@ -652,7 +652,12 @@ function openExportJson() {
   jsonError.value = ''
   jsonCopied.value = false
   const state = buildDocumentBlockState(docNodeId.value, docVi.value, docEn.value)
-  jsonText.value = JSON.stringify([state], null, 2)
+  const payload = {
+    format: 'portfolio-page-v1',
+    theme: parsePageTheme(page.value?.themeJson),
+    nodes: [state],
+  }
+  jsonText.value = JSON.stringify(payload, null, 2)
   jsonModalMode.value = 'export'
 }
 
@@ -682,20 +687,42 @@ async function handleImportJson() {
     jsonError.value = isVi.value ? 'JSON không hợp lệ.' : 'Invalid JSON syntax.'
     return
   }
-  if (!Array.isArray(parsed)) {
-    jsonError.value = isVi.value ? 'JSON phải là một mảng BlockState[].' : 'JSON must be an array.'
+
+  let nodesPayload: BlockState[] | null = null
+  let importedTheme: PageTheme | null = null
+
+  if (Array.isArray(parsed)) {
+    nodesPayload = parsed as BlockState[]
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as { nodes?: unknown; theme?: unknown }
+    if (Array.isArray(obj.nodes)) {
+      nodesPayload = obj.nodes as BlockState[]
+    }
+    if (obj.theme && typeof obj.theme === 'object' && !Array.isArray(obj.theme)) {
+      importedTheme = obj.theme as PageTheme
+    }
+  }
+
+  if (!nodesPayload || nodesPayload.length === 0) {
+    jsonError.value = isVi.value
+      ? 'JSON phải là mảng BlockState[] hoặc object { nodes, theme? } hợp lệ.'
+      : 'JSON must be a BlockState[] array or a { nodes, theme? } object.'
     return
   }
 
   importingJson.value = true
   try {
-    const tree = await nodeApi.importNodes(page.value.id, parsed as BlockState[])
+    const tree = await nodeApi.importNodes(page.value.id, nodesPayload)
     const extracted = extractDocumentState(tree)
     docNodeId.value = extracted.docNodeId
     docVi.value = extracted.docVi
     docEn.value = extracted.docEn
     needsInitialReplace.value = extracted.isLegacy || !extracted.docNodeId
     setEditorContentSilently(contentLocale.value === 'vi' ? docVi.value : docEn.value)
+    docDirty.value = false
+    if (importedTheme) {
+      await persistThemeJson(importedTheme)
+    }
     jsonModalMode.value = null
   } catch (err) {
     jsonError.value = err instanceof Error ? err.message : 'Import failed'
