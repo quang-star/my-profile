@@ -7,11 +7,15 @@ import dev.quang.portfolio.dto.AiDtos.*;
 import dev.quang.portfolio.entity.SystemSettingEntity;
 import dev.quang.portfolio.repository.SystemSettingRepository;
 import dev.quang.portfolio.security.SecretCryptoService;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,6 +26,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -417,6 +422,10 @@ public class AiCvParserService {
     }
 
     public ParseCvResponse parseCv(ParseCvRequest request) {
+        return parseCv(request, null);
+    }
+
+    public ParseCvResponse parseCv(ParseCvRequest request, IntConsumer onProgressChars) {
         ActiveAiRouter router = requireConfiguredRouter("AI phân tích CV");
         String effectiveBase = router.effectiveBase();
         String apiKey = router.apiKey();
@@ -439,14 +448,14 @@ public class AiCvParserService {
         List<String> notes = new ArrayList<>();
         try {
             Object userContent = buildParseCvUserContent(request, images, rawText, true);
-            String assistantContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, userContent, 0.1, 8192);
+            String assistantContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, userContent, 0.1, 8192, onProgressChars);
             return buildParsedResponse(assistantContent, notes);
         } catch (RouterCallException ex) {
             if (!images.isEmpty() && !rawText.isBlank() && ex.statusCode >= 400 && ex.statusCode < 500) {
                 notes.add("AI hiện tại không hỗ trợ ảnh đầu vào, đã tự chuyển sang phân tích bằng văn bản & tọa độ màu.");
                 try {
                     Object fallbackUserContent = buildParseCvUserContent(request, List.of(), rawText, false);
-                    String fallbackContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, fallbackUserContent, 0.1, 8192);
+                    String fallbackContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, fallbackUserContent, 0.1, 8192, onProgressChars);
                     return buildParsedResponse(fallbackContent, notes);
                 } catch (Exception retryEx) {
                     throw new ResponseStatusException(
@@ -468,6 +477,10 @@ public class AiCvParserService {
     }
 
     public TranslateDocResponse translateDoc(TranslateDocRequest request) {
+        return translateDoc(request, null);
+    }
+
+    public TranslateDocResponse translateDoc(TranslateDocRequest request, IntConsumer onProgressChars) {
         ActiveAiRouter router = requireConfiguredRouter("AI dịch tài liệu");
         if (request == null || request.doc() == null || ! (request.doc().get("content") instanceof List<?>)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tài liệu nguồn không hợp lệ.");
@@ -495,7 +508,8 @@ public class AiCvParserService {
                     TRANSLATE_SYSTEM_PROMPT,
                     userPrompt,
                     0.1,
-                    8192
+                    8192,
+                    onProgressChars
             );
 
             List<String> translated = objectMapper.readValue(extractJsonArray(assistantOutput), STRING_LIST_TYPE);
@@ -519,8 +533,12 @@ public class AiCvParserService {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public BuildPageResponse buildPage(BuildPageRequest request) {
+        return buildPage(request, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public BuildPageResponse buildPage(BuildPageRequest request, IntConsumer onProgressChars) {
         ActiveAiRouter router = requireConfiguredRouter("Trợ lý AI");
         if (request == null || request.prompt() == null || request.prompt().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập câu hỏi hoặc yêu cầu cho AI.");
@@ -563,7 +581,8 @@ public class AiCvParserService {
                     router.model(),
                     messages,
                     0.25,
-                    8192
+                    8192,
+                    onProgressChars
             );
 
             String cleaned = extractJsonObject(assistantOutput);
@@ -704,7 +723,8 @@ public class AiCvParserService {
             String systemPrompt,
             Object userContent,
             double temperature,
-            int maxTokens
+            int maxTokens,
+            IntConsumer onProgressChars
     ) throws IOException, InterruptedException, RouterCallException {
         return sendChatCompletionMessages(
                 effectiveBase,
@@ -715,7 +735,8 @@ public class AiCvParserService {
                         Map.of("role", "user", "content", userContent)
                 ),
                 temperature,
-                maxTokens
+                maxTokens,
+                onProgressChars
         );
     }
 
@@ -725,11 +746,12 @@ public class AiCvParserService {
             String model,
             List<Map<String, Object>> messages,
             double temperature,
-            int maxTokens
+            int maxTokens,
+            IntConsumer onProgressChars
     ) throws IOException, InterruptedException, RouterCallException {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
-        body.put("stream", false);
+        body.put("stream", true);
         body.put("temperature", temperature);
         body.put("max_tokens", maxTokens);
         body.put("messages", messages);
@@ -737,20 +759,23 @@ public class AiCvParserService {
         String jsonBody = objectMapper.writeValueAsString(body);
         HttpRequest httpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(effectiveBase + "/chat/completions"))
-                .timeout(Duration.ofSeconds(95))
+                .timeout(Duration.ofSeconds(240))
                 .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
+                .header("Accept", "text/event-stream, application/json")
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
 
-        HttpResponse<String> response;
-        CompletableFuture<HttpResponse<String>> future = httpClient.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<InputStream> response;
+        CompletableFuture<HttpResponse<InputStream>> future = httpClient.sendAsync(
+                httpRequest,
+                HttpResponse.BodyHandlers.ofInputStream()
+        );
         try {
-            response = future.get(95, TimeUnit.SECONDS);
+            response = future.get(240, TimeUnit.SECONDS);
         } catch (TimeoutException ex) {
             future.cancel(true);
-            throw new IOException("Router timeout after 95s (" + effectiveBase + "/chat/completions)", ex);
+            throw new IOException("Router timeout after 240s (" + effectiveBase + "/chat/completions)", ex);
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
             if (cause instanceof IOException ioEx) {
@@ -760,21 +785,109 @@ public class AiCvParserService {
         }
 
         String contentType = response.headers().firstValue("content-type").orElse("");
-        String respBody = response.body() != null ? response.body() : "";
-        log.info(
-                "AI Router POST {}/chat/completions model={} status={} contentType={} bodyLen={}",
-                effectiveBase,
-                model,
-                response.statusCode(),
-                contentType,
-                respBody.length()
-        );
+        int statusCode = response.statusCode();
 
-        if (response.statusCode() >= 400) {
-            throw new RouterCallException(response.statusCode(), respBody);
+        try (InputStream bodyStream = response.body();
+             BufferedReader reader = new BufferedReader(new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
+
+            if (statusCode >= 400) {
+                StringBuilder errSb = new StringBuilder();
+                String errLine;
+                while ((errLine = reader.readLine()) != null) {
+                    if (errSb.length() > 0) errSb.append('\n');
+                    errSb.append(errLine);
+                }
+                String errBody = errSb.toString();
+                log.info(
+                        "AI Router POST {}/chat/completions model={} status={} contentType={} bodyLen={}",
+                        effectiveBase,
+                        model,
+                        statusCode,
+                        contentType,
+                        errBody.length()
+                );
+                throw new RouterCallException(statusCode, errBody);
+            }
+
+            boolean contentTypeIsSse = contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
+            boolean determined = contentTypeIsSse;
+            boolean isSse = contentTypeIsSse;
+
+            StringBuilder assembled = new StringBuilder();
+            StringBuilder rawNonSse = new StringBuilder();
+            int lastReportedChars = 0;
+            long lastReportedAt = System.currentTimeMillis();
+
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String trimmedLine = line.trim();
+                if (!determined) {
+                    if (trimmedLine.isEmpty()) {
+                        continue;
+                    }
+                    isSse = trimmedLine.startsWith("data:");
+                    determined = true;
+                }
+
+                if (!isSse) {
+                    if (rawNonSse.length() > 0) rawNonSse.append('\n');
+                    rawNonSse.append(line);
+                    continue;
+                }
+
+                if (!trimmedLine.startsWith("data:")) {
+                    continue;
+                }
+                String payload = trimmedLine.substring(5).trim();
+                if (payload.isEmpty() || "[DONE]".equals(payload)) {
+                    continue;
+                }
+
+                try {
+                    JsonNode chunk = objectMapper.readTree(payload);
+                    JsonNode choice = chunk.path("choices").path(0);
+                    String deltaText = extractChoiceText(choice.path("delta").path("content"));
+                    if (deltaText.isEmpty()) {
+                        deltaText = extractChoiceText(choice.path("message").path("content"));
+                    }
+                    if (!deltaText.isEmpty()) {
+                        assembled.append(deltaText);
+                        long now = System.currentTimeMillis();
+                        if (onProgressChars != null
+                                && (assembled.length() - lastReportedChars >= 120 || now - lastReportedAt >= 400)) {
+                            onProgressChars.accept(assembled.length());
+                            lastReportedChars = assembled.length();
+                            lastReportedAt = now;
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Skip non-JSON SSE keepalive/comment payloads
+                }
+            }
+
+            String finalText;
+            if (isSse) {
+                finalText = assembled.toString();
+                if (onProgressChars != null && finalText.length() > lastReportedChars) {
+                    onProgressChars.accept(finalText.length());
+                }
+            } else {
+                finalText = extractTextFromCompletionResponse(contentType, rawNonSse.toString());
+                if (onProgressChars != null && !finalText.isEmpty()) {
+                    onProgressChars.accept(finalText.length());
+                }
+            }
+
+            log.info(
+                    "AI Router POST {}/chat/completions model={} status={} contentType={} chars={}",
+                    effectiveBase,
+                    model,
+                    statusCode,
+                    contentType,
+                    finalText.length()
+            );
+            return finalText;
         }
-
-        return extractTextFromCompletionResponse(contentType, respBody);
     }
 
     private String extractTextFromCompletionResponse(String contentType, String respBody) throws IOException {

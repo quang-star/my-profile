@@ -45,6 +45,7 @@ const { isVi } = useI18n()
 const autoApply = ref(true)
 const promptText = ref('')
 const busy = ref(false)
+const streamChars = ref(0)
 const aiAvailable = ref(true)
 const messages = ref<StoredChatMessage[]>([])
 const feedRef = ref<HTMLElement | null>(null)
@@ -163,18 +164,24 @@ async function runChat() {
   })
   promptText.value = ''
   busy.value = true
+  streamChars.value = 0
   scrollToBottom()
 
   try {
-    const res = await aiApi.buildPage({
-      prompt: cleanPrompt,
-      mode: 'auto',
-      pageType: 'auto',
-      language: props.currentLocale,
-      currentDoc: props.currentDoc,
-      currentTheme: props.currentTheme,
-      history: historyPayload,
-    })
+    const res = await aiApi.buildPage(
+      {
+        prompt: cleanPrompt,
+        mode: 'auto',
+        pageType: 'auto',
+        language: props.currentLocale,
+        currentDoc: props.currentDoc,
+        currentTheme: props.currentTheme,
+        history: historyPayload,
+      },
+      (progress) => {
+        streamChars.value = progress.chars
+      },
+    )
 
     const hasDoc = res.action === 'apply' && res.doc && Array.isArray(res.doc.content)
     const msg: StoredChatMessage = {
@@ -210,6 +217,7 @@ async function runChat() {
     })
   } finally {
     busy.value = false
+    streamChars.value = 0
     scrollToBottom()
   }
 }
@@ -369,7 +377,13 @@ function applyMessageResult(msg: StoredChatMessage) {
         class="mr-8 flex items-center gap-2 self-start rounded-2xl rounded-tl-sm border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] text-zinc-600"
       >
         <Loader2 class="size-3.5 animate-spin text-emerald-600" />
-        <span>{{ isVi ? 'AI đang suy nghĩ…' : 'Thinking…' }}</span>
+        <span>
+          {{
+            streamChars > 0
+              ? (isVi ? `AI đang nhận dữ liệu… (${streamChars} ký tự)` : `Streaming response… (${streamChars} chars)`)
+              : (isVi ? 'AI đang suy nghĩ…' : 'Thinking…')
+          }}
+        </span>
       </div>
     </div>
 
