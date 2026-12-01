@@ -1,5 +1,7 @@
 package dev.quang.portfolio.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.io.JsonEOFException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,6 +49,8 @@ public class AiCvParserService {
     private static final String KEY_BASE_URL = "ai.base_url";
     private static final String KEY_API_KEY = "ai.api_key";
     private static final String KEY_MODEL = "ai.model";
+    private static final int DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
+    private static final int FALLBACK_MAX_OUTPUT_TOKENS = 8_192;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
     private static final Pattern NON_TRANSLATABLE_TOKEN_PATTERN = Pattern.compile(
@@ -61,6 +65,7 @@ public class AiCvParserService {
 
             RULES:
             - Return ONLY a valid JSON array of strings (same length as input, no markdown fences, no commentary).
+            - Output compact single-line JSON (no pretty-printing, indentation, or extra newlines).
             - Keep person names (e.g. NGUYEN KIM QUANG), company/university proper names (unless commonly localized or standard), emails, URLs, handles, dates/numbers, and technical stack keywords (Java, Spring Boot, React, Vue.js, FastAPI, PostgreSQL, Docker, AWS, Coolify, OOP, RESTful API, etc.) accurate and intact.
             - Translate section headings (e.g. SUMMARY <-> MỤC TIÊU NGHỀ NGHIỆP, EDUCATION <-> HỌC VẤN, SKILLS <-> KỸ NĂNG, PROJECTS <-> DỰ ÁN, EXPERIENCE <-> KINH NGHIỆM LÀM VIỆC) and descriptions naturally.
             - Preserve leading/trailing spaces or punctuation separators if present in a segment.
@@ -124,6 +129,7 @@ public class AiCvParserService {
 
             RULES:
             - Always reply in the same language the user is using unless they ask otherwise.
+            - OUTPUT COMPACTNESS: Return strictly minified single-line JSON (no pretty-printing, no indentation spaces, no redundant newlines). Omit empty "marks": [] arrays and redundant default attributes (e.g. textAlign: "left" when default).
             - Never return "doc" when action="chat" — keep advice fast and concise.
             - When editing an existing page (action="apply"), preserve ALL real personal details, links, dates, companies, projects, and schools unless explicitly asked to replace/remove them.
             - Wrap each logical section inside ONE clean outer "boxBlock" (heading + horizontalRule if underlined + body/table/lists — never nested bottom-bordered heading boxes).
@@ -217,6 +223,7 @@ public class AiCvParserService {
             ] }
 
             CRITICAL RULES:
+            - OUTPUT COMPACTNESS (CRITICAL): Return strictly minified single-line JSON with NO pretty-printing, NO indentation spaces, and NO redundant newlines. Omit empty "marks": [] arrays and redundant default attributes so full multi-page CVs stay compact and never truncate.
             - Preserve ALL text in its original language (e.g. Vietnamese diacritics or English). Do NOT invent, translate, or summarize away real details.
             - SECTION GROUPING (CRITICAL): Wrap EVERY major logical section (e.g. SUMMARY, EDUCATION, SKILLS, EXPERIENCE, PROJECTS, CERTIFICATIONS, AWARDS, ACTIVITIES, REFERENCES, INTERESTS) inside ONE outer "boxBlock" ("bgColor": "transparent", "textColor": "", "borderColor": "transparent", "borderWidth": 0, "paddingX": 0, "paddingY": 4, "marginTop": 0, "marginBottom": 12, "widthPct": 100) containing BOTH the section heading/underline AND ALL items, tables, bullets, or inner columnsBlock belonging to that section! NEVER leave a section's table, job entries, or bullet lists outside the section's boxBlock as loose siblings — the user must be able to hover or drag an entire section (heading + all its content) as a single unit!
             - LAYOUT FIDELITY: Classify the visual layout directly from the image without assuming a fixed template:
@@ -448,15 +455,27 @@ public class AiCvParserService {
         List<String> notes = new ArrayList<>();
         try {
             Object userContent = buildParseCvUserContent(request, images, rawText, true);
-            String assistantContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, userContent, 0.1, 8192, onProgressChars);
-            return buildParsedResponse(assistantContent, notes);
+            ChatCompletionResult completion = sendChatCompletion(
+                    effectiveBase, apiKey, model, SYSTEM_PROMPT, userContent, 0.1, DEFAULT_MAX_OUTPUT_TOKENS, onProgressChars);
+            if (!images.isEmpty() && !rawText.isBlank()
+                    && (completion.content() == null || completion.content().isBlank())
+                    && (completion.refusal() == null || completion.refusal().isBlank())) {
+                notes.add("AI trả về phản hồi rỗng khi kèm ảnh, đã tự thử lại bằng văn bản & tọa độ màu.");
+                Object fallbackUserContent = buildParseCvUserContent(request, List.of(), rawText, false);
+                completion = sendChatCompletion(
+                        effectiveBase, apiKey, model, SYSTEM_PROMPT, fallbackUserContent, 0.1, DEFAULT_MAX_OUTPUT_TOKENS, onProgressChars);
+            }
+            return buildParsedResponse(completion, notes);
         } catch (RouterCallException ex) {
             if (!images.isEmpty() && !rawText.isBlank() && ex.statusCode >= 400 && ex.statusCode < 500) {
                 notes.add("AI hiện tại không hỗ trợ ảnh đầu vào, đã tự chuyển sang phân tích bằng văn bản & tọa độ màu.");
                 try {
                     Object fallbackUserContent = buildParseCvUserContent(request, List.of(), rawText, false);
-                    String fallbackContent = sendChatCompletion(effectiveBase, apiKey, model, SYSTEM_PROMPT, fallbackUserContent, 0.1, 8192, onProgressChars);
-                    return buildParsedResponse(fallbackContent, notes);
+                    ChatCompletionResult fallbackCompletion = sendChatCompletion(
+                            effectiveBase, apiKey, model, SYSTEM_PROMPT, fallbackUserContent, 0.1, DEFAULT_MAX_OUTPUT_TOKENS, onProgressChars);
+                    return buildParsedResponse(fallbackCompletion, notes);
+                } catch (ResponseStatusException retryEx) {
+                    throw retryEx;
                 } catch (Exception retryEx) {
                     throw new ResponseStatusException(
                             HttpStatus.BAD_GATEWAY,
@@ -501,18 +520,42 @@ public class AiCvParserService {
                     + "\nJSON string array to translate (" + originals.size() + " items):\n"
                     + objectMapper.writeValueAsString(originals);
 
-            String assistantOutput = sendChatCompletion(
+            ChatCompletionResult completion = sendChatCompletion(
                     router.effectiveBase(),
                     router.apiKey(),
                     router.model(),
                     TRANSLATE_SYSTEM_PROMPT,
                     userPrompt,
                     0.1,
-                    8192,
+                    DEFAULT_MAX_OUTPUT_TOKENS,
                     onProgressChars
             );
 
-            List<String> translated = objectMapper.readValue(extractJsonArray(assistantOutput), STRING_LIST_TYPE);
+            String assistantOutput = requireNonEmptyContent(completion, "AI translate-doc");
+            int rawLen = assistantOutput.length();
+            List<String> translated;
+            try {
+                translated = objectMapper.readValue(extractJsonArray(assistantOutput), STRING_LIST_TYPE);
+            } catch (JsonProcessingException ex) {
+                log.warn("AI translate-doc returned invalid/truncated JSON (finishReason={}, chars={}): {}",
+                        completion.finishReason(), rawLen, describeException(ex));
+                if ("length".equalsIgnoreCase(completion.finishReason())) {
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_GATEWAY,
+                            "Phản hồi dịch từ AI bị cắt ngang do chạm giới hạn độ dài đầu ra (" + rawLen + " ký tự). Vui lòng thử lại hoặc chọn model hỗ trợ output dài hơn."
+                    );
+                }
+                if (ex instanceof JsonEOFException) {
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_GATEWAY,
+                            "Phản hồi JSON dịch từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
+                    );
+                }
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "AI trả về mảng JSON dịch không hợp lệ: " + truncate(describeException(ex), 220)
+                );
+            }
             int limit = Math.min(setters.size(), translated.size());
             int applied = 0;
             for (int i = 0; i < limit; i++) {
@@ -575,16 +618,18 @@ public class AiCvParserService {
             latestUser.append("\nUser message:\n").append(truncate(request.prompt().trim(), 6000));
             messages.add(Map.of("role", "user", "content", latestUser.toString()));
 
-            String assistantOutput = sendChatCompletionMessages(
+            ChatCompletionResult completion = sendChatCompletionMessages(
                     router.effectiveBase(),
                     router.apiKey(),
                     router.model(),
                     messages,
                     0.25,
-                    8192,
+                    DEFAULT_MAX_OUTPUT_TOKENS,
                     onProgressChars
             );
 
+            String assistantOutput = requireNonEmptyContent(completion, "AI build-page");
+            int rawLen = assistantOutput.length();
             String cleaned = extractJsonObject(assistantOutput);
             try {
                 Map<String, Object> parsed = objectMapper.readValue(cleaned, MAP_TYPE);
@@ -606,6 +651,17 @@ public class AiCvParserService {
                 if (!reply.isEmpty()) {
                     return new BuildPageResponse("chat", reply, Map.of(), null, List.of());
                 }
+            } catch (JsonProcessingException ex) {
+                if ("length".equalsIgnoreCase(completion.finishReason())
+                        || (ex instanceof JsonEOFException && cleaned.trim().startsWith("{"))) {
+                    log.warn("AI build-page returned truncated JSON (finishReason={}, chars={}): {}",
+                            completion.finishReason(), rawLen, describeException(ex));
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_GATEWAY,
+                            "Phản hồi từ AI bị cắt ngang do quá giới hạn độ dài (" + rawLen + " ký tự). Hãy yêu cầu chỉnh từng phần nhỏ hơn hoặc chọn model hỗ trợ output dài hơn."
+                    );
+                }
+                // Fall back to plain chat reply if model responded directly in prose
             } catch (Exception ignored) {
                 // Fall back to plain chat reply if model responded directly in prose
             }
@@ -716,7 +772,22 @@ public class AiCvParserService {
         return userText.toString();
     }
 
-    private String sendChatCompletion(
+    private record ChatCompletionResult(
+            String content,
+            String finishReason,
+            String refusal,
+            int reasoningChars,
+            String rawPreview
+    ) {}
+
+    private static final class SseAccumulator {
+        final StringBuilder content = new StringBuilder();
+        final StringBuilder refusal = new StringBuilder();
+        String finishReason = "";
+        int reasoningChars = 0;
+    }
+
+    private ChatCompletionResult sendChatCompletion(
             String effectiveBase,
             String apiKey,
             String model,
@@ -740,7 +811,7 @@ public class AiCvParserService {
         );
     }
 
-    private String sendChatCompletionMessages(
+    private ChatCompletionResult sendChatCompletionMessages(
             String effectiveBase,
             String apiKey,
             String model,
@@ -786,6 +857,7 @@ public class AiCvParserService {
 
         String contentType = response.headers().firstValue("content-type").orElse("");
         int statusCode = response.statusCode();
+        String retryErrBody = null;
 
         try (InputStream bodyStream = response.body();
              BufferedReader reader = new BufferedReader(new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
@@ -798,114 +870,223 @@ public class AiCvParserService {
                     errSb.append(errLine);
                 }
                 String errBody = errSb.toString();
+                if (statusCode == 400 && maxTokens > FALLBACK_MAX_OUTPUT_TOKENS && isMaxTokensLimitError(errBody)) {
+                    retryErrBody = errBody;
+                } else {
+                    log.info(
+                            "AI Router POST {}/chat/completions model={} status={} contentType={} bodyLen={}",
+                            effectiveBase,
+                            model,
+                            statusCode,
+                            contentType,
+                            errBody.length()
+                    );
+                    throw new RouterCallException(statusCode, errBody);
+                }
+            }
+
+            if (retryErrBody == null) {
+                boolean contentTypeIsSse = contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
+                boolean determined = contentTypeIsSse;
+                boolean isSse = contentTypeIsSse;
+
+                SseAccumulator acc = new SseAccumulator();
+                StringBuilder rawNonSse = new StringBuilder();
+                StringBuilder rawPreviewSb = new StringBuilder();
+                int[] lastReportedChars = {0};
+                long[] lastReportedAt = {System.currentTimeMillis()};
+
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (rawPreviewSb.length() < 300) {
+                        if (rawPreviewSb.length() > 0) rawPreviewSb.append('\n');
+                        rawPreviewSb.append(truncate(line, 300 - rawPreviewSb.length()));
+                    }
+                    String trimmedLine = line.trim();
+                    if (!determined) {
+                        if (trimmedLine.isEmpty()) {
+                            continue;
+                        }
+                        isSse = trimmedLine.startsWith("data:")
+                                || trimmedLine.startsWith("event:")
+                                || trimmedLine.startsWith(":");
+                        determined = true;
+                    }
+
+                    if (!isSse) {
+                        if (rawNonSse.length() > 0) rawNonSse.append('\n');
+                        rawNonSse.append(line);
+                        continue;
+                    }
+
+                    if (!trimmedLine.startsWith("data:")) {
+                        continue;
+                    }
+                    String payload = trimmedLine.substring(5).trim();
+                    if (payload.isEmpty() || "[DONE]".equals(payload)) {
+                        continue;
+                    }
+
+                    accumulateSsePayload(payload, acc, totalChars -> {
+                        long now = System.currentTimeMillis();
+                        if (onProgressChars != null
+                                && (totalChars - lastReportedChars[0] >= 120 || now - lastReportedAt[0] >= 400)) {
+                            onProgressChars.accept(totalChars);
+                            lastReportedChars[0] = totalChars;
+                            lastReportedAt[0] = now;
+                        }
+                    });
+                }
+
+                ChatCompletionResult result;
+                if (isSse) {
+                    String finalText = acc.content.toString();
+                    if (onProgressChars != null && finalText.length() > lastReportedChars[0]) {
+                        onProgressChars.accept(finalText.length());
+                    }
+                    result = new ChatCompletionResult(
+                            finalText,
+                            acc.finishReason,
+                            acc.refusal.toString(),
+                            acc.reasoningChars,
+                            rawPreviewSb.toString()
+                    );
+                } else {
+                    result = extractCompletionResult(contentType, rawNonSse.toString());
+                    if (onProgressChars != null && !result.content().isEmpty()) {
+                        onProgressChars.accept(result.content().length());
+                    }
+                }
+
                 log.info(
-                        "AI Router POST {}/chat/completions model={} status={} contentType={} bodyLen={}",
+                        "AI Router POST {}/chat/completions model={} status={} contentType={} finishReason={} reasoningChars={} chars={}",
                         effectiveBase,
                         model,
                         statusCode,
                         contentType,
-                        errBody.length()
+                        result.finishReason(),
+                        result.reasoningChars(),
+                        result.content().length()
                 );
-                throw new RouterCallException(statusCode, errBody);
+                return result;
             }
+        }
 
-            boolean contentTypeIsSse = contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
-            boolean determined = contentTypeIsSse;
-            boolean isSse = contentTypeIsSse;
+        log.warn("AI Router rejected max_tokens={} (HTTP 400), retrying with max_tokens={}: {}",
+                maxTokens, FALLBACK_MAX_OUTPUT_TOKENS, truncate(retryErrBody, 220));
+        return sendChatCompletionMessages(
+                effectiveBase,
+                apiKey,
+                model,
+                messages,
+                temperature,
+                FALLBACK_MAX_OUTPUT_TOKENS,
+                onProgressChars
+        );
+    }
 
-            StringBuilder assembled = new StringBuilder();
-            StringBuilder rawNonSse = new StringBuilder();
-            int lastReportedChars = 0;
-            long lastReportedAt = System.currentTimeMillis();
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String trimmedLine = line.trim();
-                if (!determined) {
-                    if (trimmedLine.isEmpty()) {
-                        continue;
-                    }
-                    isSse = trimmedLine.startsWith("data:");
-                    determined = true;
+    private void accumulateSsePayload(String payload, SseAccumulator acc, IntConsumer onDelta) throws RouterCallException {
+        try {
+            JsonNode chunk = objectMapper.readTree(payload);
+            if (chunk.has("error") && !chunk.path("error").isNull()) {
+                String errMsg = chunk.path("error").path("message").asText("");
+                if (errMsg.isBlank()) {
+                    errMsg = chunk.path("error").toString();
                 }
-
-                if (!isSse) {
-                    if (rawNonSse.length() > 0) rawNonSse.append('\n');
-                    rawNonSse.append(line);
-                    continue;
-                }
-
-                if (!trimmedLine.startsWith("data:")) {
-                    continue;
-                }
-                String payload = trimmedLine.substring(5).trim();
-                if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                    continue;
-                }
-
-                try {
-                    JsonNode chunk = objectMapper.readTree(payload);
-                    JsonNode choice = chunk.path("choices").path(0);
-                    String deltaText = extractChoiceText(choice.path("delta").path("content"));
-                    if (deltaText.isEmpty()) {
-                        deltaText = extractChoiceText(choice.path("message").path("content"));
-                    }
-                    if (!deltaText.isEmpty()) {
-                        assembled.append(deltaText);
-                        long now = System.currentTimeMillis();
-                        if (onProgressChars != null
-                                && (assembled.length() - lastReportedChars >= 120 || now - lastReportedAt >= 400)) {
-                            onProgressChars.accept(assembled.length());
-                            lastReportedChars = assembled.length();
-                            lastReportedAt = now;
-                        }
-                    }
-                } catch (IOException ignored) {
-                    // Skip non-JSON SSE keepalive/comment payloads
-                }
+                throw new RouterCallException(HttpStatus.BAD_GATEWAY.value(), errMsg);
             }
-
-            String finalText;
-            if (isSse) {
-                finalText = assembled.toString();
-                if (onProgressChars != null && finalText.length() > lastReportedChars) {
-                    onProgressChars.accept(finalText.length());
-                }
-            } else {
-                finalText = extractTextFromCompletionResponse(contentType, rawNonSse.toString());
-                if (onProgressChars != null && !finalText.isEmpty()) {
-                    onProgressChars.accept(finalText.length());
+            JsonNode choice = chunk.path("choices").path(0);
+            String chunkFinish = choice.path("finish_reason").asText("");
+            if (!chunkFinish.isEmpty() && !"null".equalsIgnoreCase(chunkFinish)) {
+                acc.finishReason = chunkFinish;
+            }
+            String deltaRefusal = extractChoiceText(choice.path("delta").path("refusal"));
+            if (deltaRefusal.isEmpty()) {
+                deltaRefusal = extractChoiceText(choice.path("message").path("refusal"));
+            }
+            if (!deltaRefusal.isEmpty()) {
+                acc.refusal.append(deltaRefusal);
+            }
+            String deltaReasoning = extractChoiceText(choice.path("delta").path("reasoning_content"));
+            if (deltaReasoning.isEmpty()) {
+                deltaReasoning = extractChoiceText(choice.path("delta").path("reasoning"));
+            }
+            if (deltaReasoning.isEmpty()) {
+                deltaReasoning = extractChoiceText(choice.path("message").path("reasoning_content"));
+            }
+            if (!deltaReasoning.isEmpty()) {
+                acc.reasoningChars += deltaReasoning.length();
+            }
+            String deltaText = extractChoiceText(choice.path("delta").path("content"));
+            if (deltaText.isEmpty()) {
+                deltaText = extractChoiceText(choice.path("message").path("content"));
+            }
+            if (deltaText.isEmpty()) {
+                deltaText = extractChoiceText(chunk.path("delta").path("text"));
+            }
+            if (!deltaText.isEmpty()) {
+                acc.content.append(deltaText);
+                if (onDelta != null) {
+                    onDelta.accept(acc.content.length());
                 }
             }
-
-            log.info(
-                    "AI Router POST {}/chat/completions model={} status={} contentType={} chars={}",
-                    effectiveBase,
-                    model,
-                    statusCode,
-                    contentType,
-                    finalText.length()
-            );
-            return finalText;
+        } catch (IOException ignored) {
+            // Skip non-JSON SSE keepalive/comment payloads
         }
     }
 
-    private String extractTextFromCompletionResponse(String contentType, String respBody) throws IOException {
+    private boolean isMaxTokensLimitError(String errBody) {
+        if (errBody == null || errBody.isBlank()) {
+            return false;
+        }
+        String lower = errBody.toLowerCase(Locale.ROOT);
+        return lower.contains("max_tokens")
+                || lower.contains("max_completion_tokens")
+                || lower.contains("output tokens")
+                || (lower.contains("token") && (lower.contains("maximum") || lower.contains("limit")));
+    }
+
+    private ChatCompletionResult extractCompletionResult(String contentType, String respBody) throws IOException, RouterCallException {
         String trimmed = respBody == null ? "" : respBody.trim();
-        if (contentType.toLowerCase(Locale.ROOT).contains("text/event-stream") || trimmed.startsWith("data:")) {
-            return extractTextFromSse(trimmed);
+        if (trimmed.isEmpty()) {
+            return new ChatCompletionResult("", "", "", 0, "");
+        }
+        if (contentType.toLowerCase(Locale.ROOT).contains("text/event-stream")
+                || trimmed.startsWith("data:")
+                || trimmed.startsWith("event:")
+                || trimmed.startsWith(":")) {
+            return extractCompletionResultFromSse(trimmed);
         }
         JsonNode root = objectMapper.readTree(trimmed);
-        JsonNode choice = root.path("choices").path(0);
-        String msgText = extractChoiceText(choice.path("message").path("content"));
-        if (!msgText.isEmpty()) {
-            return msgText;
+        if (root.has("error") && !root.path("error").isNull()) {
+            String errMsg = root.path("error").path("message").asText("");
+            if (errMsg.isBlank()) {
+                errMsg = root.path("error").toString();
+            }
+            throw new RouterCallException(HttpStatus.BAD_GATEWAY.value(), errMsg);
         }
-        return extractChoiceText(choice.path("delta").path("content"));
+        JsonNode choice = root.path("choices").path(0);
+        String finishReason = choice.path("finish_reason").asText("");
+        if ("null".equalsIgnoreCase(finishReason)) {
+            finishReason = "";
+        }
+        String msgText = extractChoiceText(choice.path("message").path("content"));
+        if (msgText.isEmpty()) {
+            msgText = extractChoiceText(choice.path("delta").path("content"));
+        }
+        String refusal = extractChoiceText(choice.path("message").path("refusal"));
+        if (refusal.isEmpty()) {
+            refusal = extractChoiceText(choice.path("delta").path("refusal"));
+        }
+        String reasoning = extractChoiceText(choice.path("message").path("reasoning_content"));
+        if (reasoning.isEmpty()) {
+            reasoning = extractChoiceText(choice.path("message").path("reasoning"));
+        }
+        return new ChatCompletionResult(msgText, finishReason, refusal, reasoning.length(), truncate(trimmed, 300));
     }
 
-    private String extractTextFromSse(String sseBody) {
-        StringBuilder sb = new StringBuilder();
+    private ChatCompletionResult extractCompletionResultFromSse(String sseBody) throws RouterCallException {
+        SseAccumulator acc = new SseAccumulator();
         String[] lines = sseBody.split("\\r?\\n");
         for (String line : lines) {
             String t = line.trim();
@@ -916,20 +1097,51 @@ public class AiCvParserService {
             if (payload.isEmpty() || "[DONE]".equals(payload)) {
                 continue;
             }
-            try {
-                JsonNode chunk = objectMapper.readTree(payload);
-                JsonNode choice = chunk.path("choices").path(0);
-                String deltaText = extractChoiceText(choice.path("delta").path("content"));
-                if (!deltaText.isEmpty()) {
-                    sb.append(deltaText);
-                } else {
-                    sb.append(extractChoiceText(choice.path("message").path("content")));
-                }
-            } catch (IOException ignored) {
-                // Skip non-JSON SSE keepalive/comment payloads
-            }
+            accumulateSsePayload(payload, acc, null);
         }
-        return sb.toString();
+        return new ChatCompletionResult(
+                acc.content.toString(),
+                acc.finishReason,
+                acc.refusal.toString(),
+                acc.reasoningChars,
+                truncate(sseBody, 300)
+        );
+    }
+
+    private String requireNonEmptyContent(ChatCompletionResult completion, String featureLabel) {
+        if (completion.content() != null && !completion.content().isBlank()) {
+            return completion.content();
+        }
+        log.warn("{} received empty content (finishReason={}, reasoningChars={}, refusal={}, rawPreview={})",
+                featureLabel,
+                completion.finishReason(),
+                completion.reasoningChars(),
+                truncate(completion.refusal(), 160),
+                completion.rawPreview());
+        if (completion.refusal() != null && !completion.refusal().isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "AI từ chối yêu cầu: " + truncate(completion.refusal().trim(), 220)
+            );
+        }
+        if (completion.reasoningChars() > 0) {
+            String finishSuffix = completion.finishReason() != null && !completion.finishReason().isBlank()
+                    ? ", finish_reason=" + completion.finishReason()
+                    : "";
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Model chỉ trả về phần suy nghĩ (" + completion.reasoningChars() + " ký tự" + finishSuffix
+                            + ") mà không xuất nội dung JSON. Vui lòng thử lại hoặc chọn model phù hợp hơn."
+            );
+        }
+        String finishSuffix = completion.finishReason() != null && !completion.finishReason().isBlank()
+                ? ", finish_reason=" + completion.finishReason()
+                : "";
+        throw new ResponseStatusException(
+                HttpStatus.BAD_GATEWAY,
+                "AI Router trả về phản hồi rỗng (0 ký tự" + finishSuffix
+                        + "). Vui lòng kiểm tra quota/log trên AI Router hoặc thử lại."
+        );
     }
 
     private String extractChoiceText(JsonNode contentNode) {
@@ -961,9 +1173,33 @@ public class AiCvParserService {
         return ex.getClass().getSimpleName();
     }
 
-    private ParseCvResponse buildParsedResponse(String rawOutput, List<String> notes) throws IOException {
+    private ParseCvResponse buildParsedResponse(ChatCompletionResult completion, List<String> notes) {
+        String rawOutput = requireNonEmptyContent(completion, "AI parse-cv");
+        int rawLen = rawOutput.length();
         String cleaned = extractJsonObject(rawOutput);
-        Map<String, Object> parsed = objectMapper.readValue(cleaned, MAP_TYPE);
+        Map<String, Object> parsed;
+        try {
+            parsed = objectMapper.readValue(cleaned, MAP_TYPE);
+        } catch (JsonProcessingException ex) {
+            log.warn("AI parse-cv returned invalid/truncated JSON (finishReason={}, chars={}): {}",
+                    completion.finishReason(), rawLen, describeException(ex));
+            if ("length".equalsIgnoreCase(completion.finishReason())) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Phản hồi từ AI bị cắt ngang do chạm giới hạn độ dài đầu ra (" + rawLen + " ký tự). Vui lòng thử lại hoặc chọn model hỗ trợ output dài hơn."
+                );
+            }
+            if (ex instanceof JsonEOFException) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Phản hồi JSON từ AI bị ngắt giữa chừng (" + rawLen + " ký tự). Vui lòng thử lại."
+                );
+            }
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "AI trả về JSON không hợp lệ: " + truncate(describeException(ex), 220)
+            );
+        }
 
         Object docObj = parsed.get("doc");
         if (!(docObj instanceof Map<?, ?> docMap) || !"doc".equals(docMap.get("type")) || !(docMap.get("content") instanceof List<?>)) {
