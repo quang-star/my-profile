@@ -15,10 +15,13 @@ import {
   Link2,
   List,
   ListOrdered,
+  Loader2,
   Minus,
   Plus,
   Redo2,
   RemoveFormatting,
+  Search,
+  Smile,
   Strikethrough,
   Table2,
   Trash2,
@@ -26,6 +29,7 @@ import {
   Undo2,
   Ungroup,
 } from '@lucide/vue'
+import { getNodeIcon, nodeIconId } from '@/components/nodes/nodeIcons'
 import MediaLibraryModal from '@/components/pages/MediaLibraryModal.vue'
 import { useI18n } from '@/composables/useI18n'
 import { DOC_BLOCK_PRESETS } from '@/editor/documentPresets'
@@ -48,6 +52,12 @@ import {
   updateActiveTableAttrs,
 } from '@/editor/extensions/StyledTable'
 import { fileApi } from '@/services/api'
+import {
+  QUICK_CV_ICONS,
+  getRemoteIconUrl,
+  parseRemoteIconName,
+  searchRemoteIcons,
+} from '@/utils/iconLoader'
 import { optimizeImageFile } from '@/utils/imageOptimize'
 import { FONT_OPTIONS } from '@/utils/pageTheme'
 
@@ -57,13 +67,17 @@ const props = defineProps<{
 
 const { isVi } = useI18n()
 
-const openPopover = ref<'textColor' | 'highlight' | 'link' | 'image' | 'table' | 'cellBg' | 'insert' | null>(null)
+const openPopover = ref<'textColor' | 'highlight' | 'link' | 'image' | 'icon' | 'table' | 'cellBg' | 'insert' | null>(null)
 const linkUrl = ref('')
 const imageUrl = ref('')
 const uploadingImage = ref(false)
 const imageInputRef = ref<HTMLInputElement | null>(null)
 const mediaOpen = ref(false)
 const ribbonRef = ref<HTMLElement | null>(null)
+const iconQuery = ref('')
+const iconSearching = ref(false)
+const iconSearchResults = ref<string[]>([])
+let iconSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 const TEXT_SWATCHES = ['#18181b', '#52525b', '#ffffff', '#00b14f', '#1d4ed8', '#0f766e', '#be123c', '#b45309', '#7c3aed']
 const HIGHLIGHT_SWATCHES = ['#fef08a', '#bbf7d0', '#bfdbfe', '#fecdd3', '#ddd6fe', '#fed7aa']
@@ -268,6 +282,45 @@ function insertBlockPreset(presetId: string) {
   openPopover.value = null
 }
 
+function insertInlineIcon(name: string) {
+  const ed = props.editor
+  if (!ed || !name) return
+  ed.chain()
+    .focus()
+    .insertContent({ type: 'inlineIcon', attrs: { name } })
+    .run()
+  openPopover.value = null
+}
+
+function onIconQueryInput() {
+  if (iconSearchTimer) clearTimeout(iconSearchTimer)
+  const q = iconQuery.value.trim()
+  if (q.length < 2) {
+    iconSearchResults.value = []
+    iconSearching.value = false
+    return
+  }
+  iconSearching.value = true
+  iconSearchTimer = setTimeout(async () => {
+    const res = await searchRemoteIcons(q, 24)
+    if (iconQuery.value.trim() === q) {
+      iconSearchResults.value = res
+      iconSearching.value = false
+    }
+  }, 300)
+}
+
+function handleIconSearchSubmit() {
+  const q = iconQuery.value.trim().toLowerCase()
+  if (parseRemoteIconName(q)) {
+    insertInlineIcon(q)
+    return
+  }
+  if (iconSearchResults.value.length > 0 && iconSearchResults.value[0]) {
+    insertInlineIcon(iconSearchResults.value[0])
+  }
+}
+
 function handleDocClick(event: MouseEvent) {
   if (openPopover.value && ribbonRef.value && !ribbonRef.value.contains(event.target as Node)) {
     openPopover.value = null
@@ -275,7 +328,10 @@ function handleDocClick(event: MouseEvent) {
 }
 
 onMounted(() => document.addEventListener('click', handleDocClick))
-onBeforeUnmount(() => document.removeEventListener('click', handleDocClick))
+onBeforeUnmount(() => {
+  if (iconSearchTimer) clearTimeout(iconSearchTimer)
+  document.removeEventListener('click', handleDocClick)
+})
 </script>
 
 <template>
@@ -525,6 +581,83 @@ onBeforeUnmount(() => document.removeEventListener('click', handleDocClick))
             </button>
           </div>
           <input ref="imageInputRef" type="file" accept="image/*" class="sr-only" @change="handleImageUpload" />
+        </div>
+      </div>
+
+      <!-- Inline Icon -->
+      <div class="relative">
+        <button
+          type="button"
+          class="ribbon-btn"
+          :class="{ 'is-active': openPopover === 'icon' }"
+          :title="isVi ? 'Chèn icon (local + tự tải từ Iconify)' : 'Insert icon'"
+          @click.stop="openPopover = openPopover === 'icon' ? null : 'icon'"
+        >
+          <Smile class="size-3.5" />
+        </button>
+        <div v-if="openPopover === 'icon'" class="ribbon-popover w-72 space-y-2.5">
+          <form class="relative flex items-center" @submit.prevent="handleIconSearchSubmit">
+            <Search class="pointer-events-none absolute left-2.5 size-3.5 text-zinc-400" />
+            <input
+              v-model="iconQuery"
+              type="text"
+              :placeholder="isVi ? 'Tìm icon (vd: github, laravel, phone)…' : 'Search icon (github, laravel)…'"
+              class="w-full rounded-lg border border-zinc-200 py-1.5 pl-8 pr-7 text-xs outline-none focus:border-emerald-500"
+              @input="onIconQueryInput"
+            />
+            <Loader2 v-if="iconSearching" class="absolute right-2 size-3.5 animate-spin text-emerald-600" />
+          </form>
+
+          <div v-if="iconQuery.trim().length >= 2" class="space-y-1.5">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+              {{ isVi ? 'Kết quả tìm & tự tải về server' : 'Search & cache from Iconify' }}
+            </p>
+            <div v-if="iconSearchResults.length" class="grid max-h-40 grid-cols-6 gap-1 overflow-y-auto pr-0.5">
+              <button
+                v-for="id in iconSearchResults"
+                :key="id"
+                type="button"
+                class="flex h-9 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 hover:border-emerald-400 hover:bg-emerald-50"
+                :title="id"
+                @click="insertInlineIcon(id)"
+              >
+                <img :src="getRemoteIconUrl(id) || ''" :alt="id" class="size-4" loading="lazy" />
+              </button>
+            </div>
+            <p v-else-if="!iconSearching" class="py-2 text-center text-[11px] text-zinc-400">
+              {{ isVi ? 'Không tìm thấy hoặc nhập prefix:name (vd: mdi:home)' : 'No results. Try prefix:name' }}
+            </p>
+          </div>
+
+          <div class="space-y-1.5">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+              {{ isVi ? 'Icon CV phổ biến' : 'Popular CV icons' }}
+            </p>
+            <div class="grid grid-cols-5 gap-1">
+              <button
+                v-for="item in QUICK_CV_ICONS"
+                :key="item.name"
+                type="button"
+                class="flex h-8 items-center justify-center rounded-lg border border-zinc-200/80 bg-white text-zinc-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700"
+                :title="`${item.label} (${item.name})`"
+                @click="insertInlineIcon(item.name)"
+              >
+                <component
+                  :is="getNodeIcon(item.name)!.component"
+                  v-if="getNodeIcon(item.name)"
+                  :id="nodeIconId(item.name)"
+                  class="size-4"
+                />
+                <img
+                  v-else
+                  :src="getRemoteIconUrl(item.name) || ''"
+                  :alt="item.label"
+                  class="size-4"
+                  loading="lazy"
+                />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

@@ -370,4 +370,67 @@ class AiCvParserServiceTest {
         assertNotNull(ex.getReason());
         assertTrue(ex.getReason().contains("bị cắt ngang"));
     }
+
+    @Test
+    void parseCvRepairsMissingArrayCloseBeforeObjectClose() throws IOException {
+        // Exact class of typo from production: doc.content '[' is not closed with ']' before '}}'
+        String malformedJson = "{\"theme\":{\"pageLayout\":\"a4\",\"primaryColor\":\"#111827\"},"
+                + "\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Repaired OK\"}]}"
+                + "}}";
+        String sseBody = sseChunk(malformedJson, "stop") + "data: [DONE]\n\n";
+
+        AiCvParserService service = createService(req -> new MockRouterResponse(200, "text/event-stream; charset=utf-8", sseBody));
+
+        ParseCvResponse response = service.parseCv(
+                new ParseCvRequest("pdf", "cv.pdf", List.of(), "Repaired OK", Map.of())
+        );
+
+        assertNotNull(response);
+        assertEquals("a4", response.theme().get("pageLayout"));
+        assertEquals("doc", response.doc().get("type"));
+        assertTrue(response.doc().get("content") instanceof List<?>);
+    }
+
+    @Test
+    void parseCvRepairsTrailingCommaAndExtraBrace() throws IOException {
+        String malformedJson = "{\"theme\":{\"pageLayout\":\"a4\",},"
+                + "\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Clean OK\"}],},],}}}";
+        String sseBody = sseChunk(malformedJson, "stop") + "data: [DONE]\n\n";
+
+        AiCvParserService service = createService(req -> new MockRouterResponse(200, "text/event-stream; charset=utf-8", sseBody));
+
+        ParseCvResponse response = service.parseCv(
+                new ParseCvRequest("html", "cv.html", List.of(), "<p>Clean OK</p>", Map.of())
+        );
+
+        assertNotNull(response);
+        assertEquals("a4", response.theme().get("pageLayout"));
+        assertEquals("doc", response.doc().get("type"));
+    }
+
+    @Test
+    void parseCvSanitizesPromptInjectedJavascriptLinksAndUnknownNodes() throws IOException {
+        String injectedJson = "{\"theme\":{\"pageLayout\":\"a4\",\"bgColor\":\"javascript:alert(1)\"},"
+                + "\"doc\":{\"type\":\"doc\",\"content\":["
+                + "{\"type\":\"script\",\"content\":[]},"
+                + "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Injected\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"javascript:alert(1)\"}}]}]}"
+                + "]}}";
+        String sseBody = sseChunk(injectedJson, "stop") + "data: [DONE]\n\n";
+
+        AiCvParserService service = createService(req -> new MockRouterResponse(200, "text/event-stream; charset=utf-8", sseBody));
+
+        ParseCvResponse response = service.parseCv(
+                new ParseCvRequest("pdf", "cv.pdf", List.of(), "Injected text", Map.of())
+        );
+
+        assertFalse(response.theme().containsKey("bgColor"));
+        List<?> content = (List<?>) response.doc().get("content");
+        assertEquals(1, content.size());
+        Map<?, ?> para = (Map<?, ?>) content.get(0);
+        assertEquals("paragraph", para.get("type"));
+        List<?> inline = (List<?>) para.get("content");
+        Map<?, ?> textNode = (Map<?, ?>) inline.get(0);
+        assertEquals("Injected", textNode.get("text"));
+        assertFalse(textNode.containsKey("marks"));
+    }
 }

@@ -90,6 +90,19 @@ const detectedFontLabel = computed(() => {
   return FONT_OPTIONS.find((f) => f.id === result.value!.detectedFont)?.label ?? result.value.detectedFont
 })
 
+const AI_RAW_TEXT_LIMIT = 100_000
+
+function compactHtmlForAi(raw: string): string {
+  return raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<link\b[^>]*href=["']data:[^"']*["'][^>]*>/gi, '')
+    .replace(/^[ \t]+/gm, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+    .slice(0, AI_RAW_TEXT_LIMIT)
+}
+
 function resetState() {
   errorText.value = ''
   result.value = null
@@ -232,7 +245,7 @@ async function handleFile(file: File, forceOffline = false) {
           {
             sourceType: 'html',
             fileName: file.name,
-            rawText: text.slice(0, 30_000),
+            rawText: compactHtmlForAi(text),
           },
           onProgress,
         )
@@ -282,7 +295,7 @@ async function parsePastedHtml(forceOffline = false) {
         {
           sourceType: 'html',
           fileName: 'pasted-cv.html',
-          rawText: rawHtml.value.slice(0, 30_000),
+          rawText: compactHtmlForAi(rawHtml.value),
         },
         (progress) => {
           streamChars.value = progress.chars

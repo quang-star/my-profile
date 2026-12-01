@@ -15,6 +15,7 @@ import { ColumnCell } from '@/editor/extensions/ColumnCell'
 import { ColumnsBlock } from '@/editor/extensions/ColumnsBlock'
 import { DividerBlock } from '@/editor/extensions/DividerBlock'
 import { FontSize } from '@/editor/extensions/FontSize'
+import { InlineIcon } from '@/editor/extensions/InlineIcon'
 import { LineHeight } from '@/editor/extensions/LineHeight'
 import { LinkButtonBlock } from '@/editor/extensions/LinkButtonBlock'
 import { MultiBlockSelection } from '@/editor/extensions/MultiBlockSelection'
@@ -79,6 +80,7 @@ export function createDocumentExtensions(placeholderText = 'Bắt đầu gõ nh�
     SkillBarBlock,
     BadgeListBlock,
     LinkButtonBlock,
+    InlineIcon,
     MultiBlockSelection,
   ]
 }

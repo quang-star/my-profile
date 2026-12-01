@@ -17,7 +17,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
-import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -70,7 +69,7 @@ public class AiController {
         return aiCvParserService.parseCv(request);
     }
 
-    @PostMapping(value = "/parse-cv/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/parse-cv/stream", produces = "text/event-stream;charset=UTF-8")
     public SseEmitter parseCvStream(
             Authentication authentication,
             @RequestBody ParseCvRequest request,
@@ -93,7 +92,7 @@ public class AiController {
         return aiCvParserService.translateDoc(request);
     }
 
-    @PostMapping(value = "/translate-doc/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/translate-doc/stream", produces = "text/event-stream;charset=UTF-8")
     public SseEmitter translateDocStream(
             Authentication authentication,
             @RequestBody TranslateDocRequest request,
@@ -116,7 +115,7 @@ public class AiController {
         return aiCvParserService.buildPage(request);
     }
 
-    @PostMapping(value = "/build-page/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/build-page/stream", produces = "text/event-stream;charset=UTF-8")
     public SseEmitter buildPageStream(
             Authentication authentication,
             @RequestBody BuildPageRequest request,
@@ -129,6 +128,7 @@ public class AiController {
     }
 
     private SseEmitter streamSse(HttpServletResponse response, Function<IntConsumer, Object> task) {
+        response.setCharacterEncoding("UTF-8");
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache, no-transform");
 
