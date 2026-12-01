@@ -47,6 +47,7 @@ useModalEffects(toRef(props, 'open'), () => !applying.value && emit('close'))
 const inputTab = ref<'file' | 'paste'>('file')
 const rawHtml = ref('')
 const parsing = ref(false)
+const streamChars = ref(0)
 const applying = ref(false)
 const dragOver = ref(false)
 const errorText = ref('')
@@ -95,6 +96,7 @@ function resetState() {
   aiResult.value = null
   lastUploadedFile.value = null
   parsing.value = false
+  streamChars.value = 0
   applying.value = false
   dragOver.value = false
 }
@@ -194,33 +196,46 @@ async function handleFile(file: File, forceOffline = false) {
   }
 
   parsing.value = true
+  streamChars.value = 0
   try {
     if (!forceOffline && useAiMode.value && aiStatus.value.available && props.documentMode) {
+      const onProgress = (progress: { chars: number }) => {
+        streamChars.value = progress.chars
+      }
       if (isPdf) {
         const payload = await extractPdfPayloadForAi(file, 3)
-        const res = await aiApi.parseCv({
-          sourceType: 'pdf',
-          fileName: file.name,
-          pageImages: payload.pageImages,
-          rawText: payload.rawText,
-          colorHints: payload.colorHints,
-        })
+        const res = await aiApi.parseCv(
+          {
+            sourceType: 'pdf',
+            fileName: file.name,
+            pageImages: payload.pageImages,
+            rawText: payload.rawText,
+            colorHints: payload.colorHints,
+          },
+          onProgress,
+        )
         applyAiParsedResult(res)
       } else if (isImage) {
         const dataUrl = await fileToCompressedImageDataUrl(file)
-        const res = await aiApi.parseCv({
-          sourceType: 'image',
-          fileName: file.name,
-          pageImages: [dataUrl],
-        })
+        const res = await aiApi.parseCv(
+          {
+            sourceType: 'image',
+            fileName: file.name,
+            pageImages: [dataUrl],
+          },
+          onProgress,
+        )
         applyAiParsedResult(res)
       } else {
         const text = await file.text()
-        const res = await aiApi.parseCv({
-          sourceType: 'html',
-          fileName: file.name,
-          rawText: text.slice(0, 30_000),
-        })
+        const res = await aiApi.parseCv(
+          {
+            sourceType: 'html',
+            fileName: file.name,
+            rawText: text.slice(0, 30_000),
+          },
+          onProgress,
+        )
         applyAiParsedResult(res)
       }
       return
@@ -236,6 +251,7 @@ async function handleFile(file: File, forceOffline = false) {
     errorText.value = err instanceof Error ? err.message : 'Failed to parse file'
   } finally {
     parsing.value = false
+    streamChars.value = 0
   }
 }
 
@@ -259,13 +275,19 @@ async function parsePastedHtml(forceOffline = false) {
     return
   }
   parsing.value = true
+  streamChars.value = 0
   try {
     if (!forceOffline && useAiMode.value && aiStatus.value.available && props.documentMode) {
-      const res = await aiApi.parseCv({
-        sourceType: 'html',
-        fileName: 'pasted-cv.html',
-        rawText: rawHtml.value.slice(0, 30_000),
-      })
+      const res = await aiApi.parseCv(
+        {
+          sourceType: 'html',
+          fileName: 'pasted-cv.html',
+          rawText: rawHtml.value.slice(0, 30_000),
+        },
+        (progress) => {
+          streamChars.value = progress.chars
+        },
+      )
       applyAiParsedResult(res)
     } else {
       applyParsedResult(await parseHtmlCv(rawHtml.value, 'pasted-cv.html'))
@@ -274,6 +296,7 @@ async function parsePastedHtml(forceOffline = false) {
     errorText.value = err instanceof Error ? err.message : 'Failed to parse HTML'
   } finally {
     parsing.value = false
+    streamChars.value = 0
   }
 }
 
@@ -491,7 +514,9 @@ async function handleApplyImport() {
                 {{
                   parsing
                     ? (useAiMode
-                      ? (isVi ? 'AI đang đọc & dựng lại mẫu CV…' : 'AI is reconstructing CV…')
+                      ? (isVi
+                        ? `AI đang đọc & dựng lại mẫu CV…${streamChars > 0 ? ` (${streamChars} ký tự)` : ''}`
+                        : `AI is reconstructing CV…${streamChars > 0 ? ` (${streamChars} chars)` : ''}`)
                       : (isVi ? 'Đang phân tích cấu trúc & màu sắc CV…' : 'Analyzing CV structure & colors…'))
                     : (isVi ? 'Kéo thả file .pdf, ảnh chụp (.png/.jpg) hoặc .html vào đây' : 'Drag & drop .pdf, screenshot (.png/.jpg), or .html here')
                 }}
@@ -538,7 +563,15 @@ async function handleApplyImport() {
                 >
                   <Loader2 v-if="parsing" class="size-3.5 animate-spin" />
                   <Sparkles v-else class="size-3.5" />
-                  <span>{{ parsing ? (isVi ? 'Đang phân tích…' : 'Analyzing…') : (isVi ? 'Phân tích HTML' : 'Analyze HTML') }}</span>
+                  <span>
+                    {{
+                      parsing
+                        ? (isVi
+                          ? `Đang phân tích…${useAiMode && streamChars > 0 ? ` (${streamChars} ký tự)` : ''}`
+                          : `Analyzing…${useAiMode && streamChars > 0 ? ` (${streamChars} chars)` : ''}`)
+                        : (isVi ? 'Phân tích HTML' : 'Analyze HTML')
+                    }}
+                  </span>
                 </button>
               </div>
             </div>

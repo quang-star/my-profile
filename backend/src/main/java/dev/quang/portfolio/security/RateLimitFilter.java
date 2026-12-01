@@ -90,7 +90,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             case "/api/auth/forgot-password" -> FORGOT_PASSWORD_RULE;
             case "/api/auth/reset-password" -> RESET_PASSWORD_RULE;
             case "/api/contact" -> CONTACT_RULE;
-            case "/api/ai/parse-cv", "/api/ai/translate-doc", "/api/ai/build-page" -> AI_RULE;
+            case "/api/ai/parse-cv", "/api/ai/translate-doc", "/api/ai/build-page",
+                    "/api/ai/parse-cv/stream", "/api/ai/translate-doc/stream", "/api/ai/build-page/stream" -> AI_RULE;
             default -> PAGE_CONTACT_PATTERN.matcher(path).matches() ? CONTACT_RULE : null;
         };
     }
